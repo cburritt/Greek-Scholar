@@ -18,16 +18,32 @@ const FLAG_LABELS = {
   missed_in_row: "Missed weeks in a row",
 };
 
+// outline icons for the sidebar, drawn on a 24x24 grid (feather icons, mit license)
+const ICONS = {
+  submit: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+  classes: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+  history: '<path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-5"/>',
+  members: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+};
+
+// pages lists every page that should light up that link
 const NAV = {
   member: [
-    { href: "submit.html", text: "Submit" },
-    { href: "classes.html", text: "My classes" },
-    { href: "history.html", text: "History" },
+    { href: "submit.html", text: "Submit", icon: "submit", pages: ["submit.html"] },
+    { href: "classes.html", text: "My classes", icon: "classes", pages: ["classes.html"] },
+    { href: "history.html", text: "History", icon: "history", pages: ["history.html"] },
   ],
   chair: [
-    { href: "chair.html", text: "Members" },
-    { href: "settings.html", text: "Settings" },
+    { href: "chair.html", text: "Members", icon: "members", pages: ["chair.html", "member.html"] },
+    { href: "settings.html", text: "Settings", icon: "settings", pages: ["settings.html"] },
   ],
+};
+
+const ROLE_LABELS = {
+  member: "Member",
+  chair: "Scholarship chair",
 };
 
 function homeFor(user) {
@@ -52,34 +68,63 @@ function requireRole(role) {
   return user;
 }
 
+// builds an svg icon from the ICONS table, the markup is our own so innerHTML is safe here
+function icon(name) {
+  const span = el("span", { class: "icon", "aria-hidden": "true" });
+  span.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + "</svg>";
+  return span;
+}
+
+// first letters of the first and last name
+function initials(name) {
+  const parts = name.trim().split(/\s+/);
+  let text = parts[0].charAt(0);
+  if (parts.length > 1) {
+    text += parts[parts.length - 1].charAt(0);
+  }
+  return text.toUpperCase();
+}
+
+// the sidebar on desktop, a top bar on phones
 function renderHeader(user) {
+  document.body.classList.add("app");
   const header = document.getElementById("header");
+  header.className = "sidebar";
   header.innerHTML = "";
 
-  const left = el("div", { class: "header-left" });
-  left.appendChild(el("h1", {}, "Greek Scholar"));
-  const nav = el("nav");
+  const brand = el("a", { class: "brand", href: homeFor(user) });
+  brand.appendChild(el("span", { class: "brand-mark" }, "GS"));
+  brand.appendChild(el("span", { class: "brand-name" }, "Greek Scholar"));
+  header.appendChild(brand);
+
+  const nav = el("nav", { class: "side-nav" });
   const page = window.location.pathname.split("/").pop();
   NAV[user.role].forEach((link) => {
-    const a = el("a", { href: link.href }, link.text);
-    if (page === link.href) {
-      a.className = "active";
+    const a = el("a", { href: link.href, class: "nav-link", title: link.text });
+    a.appendChild(icon(link.icon));
+    a.appendChild(el("span", {}, link.text));
+    if (link.pages.includes(page)) {
+      a.classList.add("active");
+      a.setAttribute("aria-current", "page");
     }
     nav.appendChild(a);
   });
-  left.appendChild(nav);
+  header.appendChild(nav);
 
-  const right = el("div", { class: "header-right" });
-  right.appendChild(el("span", { class: "muted" }, user.name));
-  const out = el("button", { class: "link", type: "button" }, "Log out");
+  const who = el("div", { class: "side-user" });
+  who.appendChild(el("span", { class: "avatar" }, initials(user.name)));
+  const text = el("div", { class: "side-user-text" });
+  text.appendChild(el("div", { class: "side-user-name" }, user.name));
+  text.appendChild(el("div", { class: "side-user-role" }, ROLE_LABELS[user.role]));
+  who.appendChild(text);
+  const out = el("button", { class: "icon-btn", type: "button", title: "Log out", "aria-label": "Log out" });
+  out.appendChild(icon("logout"));
   out.addEventListener("click", () => {
     logout();
     window.location.href = "index.html";
   });
-  right.appendChild(out);
-
-  header.appendChild(left);
-  header.appendChild(right);
+  who.appendChild(out);
+  header.appendChild(who);
 }
 
 // small dom builder
@@ -289,5 +334,18 @@ function weekLabel(week) {
   return text;
 }
 
+// pledge classes for sign-up, newest first: next season, this season, then back about 4 years
+// january to may is spring, june to december is fall
+function pledgeClassOptions(today) {
+  const fall = today.getMonth() >= 5 ? 1 : 0;
+  const next = today.getFullYear() * 2 + fall + 1;
+  const options = [];
+  for (let i = next; i > next - 9; i--) {
+    const year = Math.floor(i / 2);
+    options.push((i % 2 === 1 ? "Fall " : "Spring ") + year);
+  }
+  return options;
+}
+
 // shared chart colors
-const CHART_COLORS = ["#2f5bd3", "#d9534f", "#1e8e4e", "#e6a23c", "#8e44ad", "#16a2b8", "#7f8c8d"];
+const CHART_COLORS = ["#4f46e5", "#e11d48", "#059669", "#d97706", "#7c3aed", "#0891b2", "#64748b"];

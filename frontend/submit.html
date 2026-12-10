@@ -14,7 +14,7 @@
 
     <form class="card" id="grade-form">
       <h2>Submit this week's grades</h2>
-      <label>Week <select id="week"></select></label>
+      <p><strong id="week-label"></strong></p>
       <p class="muted" id="week-note"></p>
 
       <div id="grade-rows"></div>
@@ -46,6 +46,8 @@
     const user = requireRole("member");
 
     let weeks = [];
+    // only the newest week that has started can be submitted or updated
+    let current = null;
     let courses = [];
     let scale = [];
     let history = null;
@@ -72,49 +74,39 @@
         return;
       }
 
-      const missing = weeks.filter((w) => w.status === "missing");
+      // weeks come newest first
+      current = weeks[0] || null;
+      if (!current) {
+        document.getElementById("grade-form").hidden = true;
+        showMessage("grade-message", "The first week of the term hasn't started yet.", "error");
+        return;
+      }
+      document.getElementById("week-label").textContent = weekLabel(current);
+
+      // missed weeks stay missed, the newest week can still be sent even if it is past due
+      const missing = weeks.filter((w) => w.status === "missing" && w.id !== current.id);
       const banner = document.getElementById("missing-banner");
       banner.hidden = missing.length === 0;
       if (missing.length === 1) {
-        banner.textContent = "You missed week " + missing[0].number + ". You can still submit it below; it will count as late.";
+        banner.textContent = "You missed week " + missing[0].number + ". It was recorded as missed and can't be submitted now.";
       } else if (missing.length > 1) {
-        banner.textContent = "You missed " + missing.length + " weeks. You can still submit them below; they will count as late.";
+        const numbers = missing.map((w) => w.number).reverse().join(", ");
+        banner.textContent = "You missed " + missing.length + " weeks (weeks " + numbers + "). They were recorded as missed and can't be submitted now.";
       }
 
-      const select = document.getElementById("week");
-      select.innerHTML = "";
-      weeks.forEach((w) => {
-        if (w.status === "not_member") {
-          return;
-        }
-        select.appendChild(el("option", { value: w.id }, weekLabel(w)));
-      });
-
-      // oldest missing week first, otherwise the newest week
-      let pick = weeks[0];
-      if (missing.length > 0) {
-        pick = missing[missing.length - 1];
-      }
-      if (pick) {
-        select.value = pick.id;
-      }
-      renderWeek();
+      await renderWeek();
     }
 
     async function renderWeek() {
-      const weekId = Number(document.getElementById("week").value);
-      // a past week shows the classes they had that week, including ones dropped since
+      const weekId = current.id;
+      // the classes they had that week, including ones dropped after its deadline
       let weekCourses = courses;
       try {
         weekCourses = await getWeekCourses(weekId);
       } catch (err) {
         showMessage("grade-message", err.message, "error");
       }
-      // another week was picked while this one loaded, so this answer is old
-      if (Number(document.getElementById("week").value) !== weekId) {
-        return;
-      }
-      const week = weeks.find((w) => w.id === weekId);
+      const week = current;
       const past = history.weeks.find((w) => w.week_id === weekId);
 
       // fill in what they already sent for this week
@@ -126,10 +118,8 @@
       }
 
       let note = "";
-      if (week && (week.status === "on_time" || week.status === "late")) {
+      if (week.status === "on_time" || week.status === "late") {
         note = "You already submitted this week. Submitting again replaces it.";
-      } else if (week && week.status === "missing") {
-        note = "This week is past due, so it will be marked late.";
       }
       document.getElementById("week-note").textContent = note;
 
@@ -232,8 +222,8 @@
       try {
         const img = el("img", { class: "shot-thumb", alt: "Screenshot you sent for this week" });
         img.src = await screenshotUrl(past.screenshot_id);
-        // skip it if they switched weeks while it loaded
-        if (Number(document.getElementById("week").value) !== past.week_id) {
+        // skip it if the page moved on to another week while it loaded
+        if (!current || current.id !== past.week_id) {
           URL.revokeObjectURL(img.src);
           return;
         }
@@ -262,8 +252,6 @@
       }
     });
 
-    document.getElementById("week").addEventListener("change", renderWeek);
-
     document.getElementById("grade-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const grades = [];
@@ -271,7 +259,7 @@
         grades.push({ course_id: Number(input.dataset.courseId), percent: Number(input.value) });
       });
 
-      const weekId = Number(document.getElementById("week").value);
+      const weekId = current.id;
       if (!chosenShot) {
         showMessage("grade-message", "Add a screenshot of your Canvas grades first.", "error");
         return;
@@ -279,8 +267,6 @@
       try {
         const res = await submitWeek(weekId, grades, chosenShot);
         await load();
-        document.getElementById("week").value = weekId;
-        await renderWeek();
         showMessage("grade-message", res.message + ".", "success");
       } catch (err) {
         showMessage("grade-message", err.message, "error");

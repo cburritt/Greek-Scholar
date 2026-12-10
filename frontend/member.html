@@ -11,7 +11,7 @@
   <header id="header"></header>
 
   <main>
-    <p><a href="chair.html" id="back-link"><button type="button" class="secondary">← Back to members</button></a></p>
+    <a href="chair.html" id="back-link" class="back-link">← Back to members</a>
 
     <div class="banner" id="inactive-banner" hidden>
       This member is inactive. They can't log in and don't show up in the members table or house stats.
@@ -23,11 +23,12 @@
           <p class="muted">Viewing as chair · you are not logged in as this member</p>
           <h2 id="member-name"></h2>
           <p class="muted" id="member-info"></p>
+          <div class="gpa-summary-box" id="gpa-summary"></div>
         </div>
         <div class="row" id="member-actions">
           <button type="button" class="secondary small" id="edit-btn">Edit</button>
           <button type="button" class="secondary small" id="active-btn"></button>
-          <button type="button" class="danger small" id="delete-btn">Delete</button>
+          <button type="button" class="secondary danger small" id="delete-btn">Delete</button>
         </div>
       </div>
       <div id="member-classes"></div>
@@ -48,7 +49,7 @@
     <div class="card">
       <h3>All weeks</h3>
       <p class="muted">Mute a flag to stop it counting in the members table. It stays here, grayed out. "Correct" fixes a grade the member already submitted.</p>
-      <div class="table-wrap">
+      <div class="table-wrap scroll-y">
         <table>
           <thead id="table-head"></thead>
           <tbody id="table-body"></tbody>
@@ -136,6 +137,7 @@
         box.appendChild(el("span", { class: "pill" }, text));
       });
 
+      renderGpaSummary("gpa-summary", weeks);
       renderGpaChart("gpa-chart", weeks);
       renderClassChart("class-chart", weeks);
       renderHistoryTable(weeks, true, { onMute, onUnmute, onCorrect, onScreenshot });

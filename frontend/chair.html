@@ -74,6 +74,8 @@
     const user = requireRole("chair");
 
     let stats = [];
+    // week id -> week number, for the "from wk N" note
+    const weekNumbers = {};
     let classBelow = null;
 
     async function setup() {
@@ -94,7 +96,10 @@
       }
 
       const weekSelect = document.getElementById("f-week");
-      weeks.forEach((w) => weekSelect.appendChild(el("option", { value: w.id }, weekLabel(w))));
+      weeks.forEach((w) => {
+        weekNumbers[w.id] = w.number;
+        weekSelect.appendChild(el("option", { value: w.id }, weekLabel(w)));
+      });
       // start on the newest week that is already due
       const due = weeks.find((w) => new Date(w.due_at) < new Date());
       if (due) {
@@ -157,16 +162,20 @@
       }
       const notYet = s.expected - s.on_time - s.late - s.missing;
       const items = [
-        ["Avg GPA", formatGpa(s.avg_gpa)],
-        ["On time", s.on_time],
-        ["Late", s.late],
-        ["Missing", s.missing],
-        ["Not in yet", notYet],
+        ["Avg GPA", formatGpa(s.avg_gpa), false],
+        ["On time", s.on_time, false],
+        ["Late", s.late, false],
+        ["Missing", s.missing, s.missing > 0],
+        ["Not in yet", notYet, false],
       ];
-      items.forEach(([label, value]) => {
+      items.forEach(([label, value, bad]) => {
         const stat = el("div", { class: "stat" });
+        if (bad) {
+          stat.classList.add("bad");
+        }
+        stat.appendChild(el("div", { class: "label" }, label));
         stat.appendChild(el("div", { class: "num" }, value));
-        stat.appendChild(el("div", { class: "label" }, label + " · week " + s.number));
+        stat.appendChild(el("div", { class: "foot" }, "Week " + s.number));
         box.appendChild(stat);
       });
     }
@@ -221,7 +230,12 @@
         status.appendChild(statusBadge(r.status));
         tr.appendChild(status);
 
-        tr.appendChild(el("td", {}, formatGpa(r.gpa)));
+        // with nothing sent this week, the gpa is their latest one from an earlier week
+        const gpa = el("td", { class: "nowrap" }, formatGpa(r.gpa));
+        if (r.gpa_week !== null && r.gpa_week !== weekNumbers[weekId]) {
+          gpa.appendChild(el("span", { class: "muted from-week" }, " from wk " + r.gpa_week));
+        }
+        tr.appendChild(gpa);
 
         const change = el("td", { class: "nowrap" });
         change.appendChild(changeCell(r.gpa_change, 2, ""));
