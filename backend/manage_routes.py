@@ -1,14 +1,13 @@
 # chair actions on a member: mute flags, correct grades, notes, edit, deactivate, delete
 # all of these act on the member as the chair, the chair never logs in as them
 
-from datetime import datetime
-
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, or_
 from sqlmodel import Session, select
 
 from audit import fmt_percent, log
 from auth import require_chair
+from clock import house_now
 from database import get_session
 from grading import load_scale
 from models import (
@@ -151,7 +150,7 @@ def correct_grade(
 
     old = grade.percent
     grade.percent = data.percent
-    grade.corrected_at = datetime.now()
+    grade.corrected_at = house_now()
     grade.corrected_by = chair.id
     session.add(grade)
     log(
@@ -221,7 +220,7 @@ def list_notes(user_id: int, chair: User = Depends(require_chair), session: Sess
 def add_note(user_id: int, data: NoteIn, chair: User = Depends(require_chair), session: Session = Depends(get_session)):
     member = get_member(session, user_id)
     text = clean_note(session, data)
-    now = datetime.now()
+    now = house_now()
     # same time for both so the page can tell an edited note apart
     note = Note(user_id=member.id, week_id=data.week_id, author_id=chair.id, text=text, created_at=now, updated_at=now)
     session.add(note)
@@ -240,7 +239,7 @@ def edit_note(note_id: int, data: NoteIn, chair: User = Depends(require_chair), 
     log(session, chair.id, "edit_note", note.user_id, week_id=data.week_id, old_value=short(note.text), new_value=short(text))
     note.text = text
     note.week_id = data.week_id
-    note.updated_at = datetime.now()
+    note.updated_at = house_now()
     session.add(note)
     session.commit()
     session.refresh(note)

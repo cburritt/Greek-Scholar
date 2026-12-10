@@ -1,6 +1,8 @@
-from datetime import date, timedelta
+from datetime import datetime, timedelta
 
-from conftest import add_course, register, submit, weeks_oldest_first
+from clock import house_today
+from conftest import add_course, count, during, register, submit, upload_files, weeks_oldest_first
+from models import Submission
 
 
 def test_no_term_yet(client, chair):
@@ -67,17 +69,73 @@ def test_submit_rules_and_gpa(client, chair, term):
     assert week["flags"] == []  # members never see flags
 
 
-def test_late_submission_counts_for_its_week(client, chair, term):
-    _, member = register(client, "Alex", "alex@test.com")
+def test_late_submission_counts_for_its_week(client, chair, travel):
+    # a one-week term, so after its deadline that week is still the newest one
+    travel(datetime(2026, 12, 7, 9, 0))
+    res = client.post(
+        "/terms",
+        json={"name": "Short", "start_date": "2026-12-07", "end_date": "2026-12-13", "due_weekday": 6, "due_time": "23:59"},
+        headers=chair,
+    )
+    assert res.status_code == 200, res.text
+    _, member = register(client, "Alex", "alex@test.com", backdate=False)
     a = add_course(client, member, "CIS 501")
-    first = weeks_oldest_first(client, member)[0]
-    res = submit(client, member, first["id"], {a: 88})
+
+    travel(datetime(2026, 12, 14, 10, 0))
+    week = weeks_oldest_first(client, member)[-1]
+    res = submit(client, member, week["id"], {a: 88})
+    assert res.status_code == 200, res.text
     assert res.json()["late"] is True
     assert weeks_oldest_first(client, member)[0]["status"] == "late"
 
 
+def test_only_the_newest_week_can_be_submitted(client, chair, term):
+    _, member = register(client, "Alex", "alex@test.com")
+    a = add_course(client, member, "CIS 501")
+    weeks = weeks_oldest_first(client, member)
+
+    # a missed past week is refused and nothing is saved
+    res = submit(client, member, weeks[1]["id"], {a: 88})
+    assert res.status_code == 400
+    assert res.json()["detail"] == "You can only submit grades for the current week"
+    assert count(Submission) == 0
+    assert upload_files() == []
+
+    # the newest week works
+    assert submit(client, member, weeks[-1]["id"], {a: 88}).status_code == 200
+    assert count(Submission) == 1
+
+
+def test_a_submitted_past_week_cannot_be_resubmitted(client, chair, term, travel):
+    _, member = register(client, "Alex", "alex@test.com")
+    a = add_course(client, member, "CIS 501")
+    weeks = weeks_oldest_first(client, member)
+
+    travel(during(weeks[1]))
+    assert submit(client, member, weeks[1]["id"], {a: 80}).status_code == 200
+    travel()
+
+    # once week 3 has started, week 2 is closed, even to update it
+    assert submit(client, member, weeks[1]["id"], {a: 95}).status_code == 400
+    week2 = client.get("/submissions/me", headers=member).json()["weeks"][1]
+    assert week2["status"] == "on_time"
+    assert week2["classes"][0]["percent"] == 80
+
+
+def test_missed_week_stays_missing(client, chair, term):
+    _, member = register(client, "Alex", "alex@test.com")
+    a = add_course(client, member, "CIS 501")
+    weeks = weeks_oldest_first(client, member)
+    assert submit(client, member, weeks[0]["id"], {a: 88}).status_code == 400
+
+    mine = client.get("/submissions/me", headers=member).json()["weeks"]
+    assert mine[0]["status"] == "missing"
+    rows = client.get(f"/members?week_id={weeks[0]['id']}", headers=chair).json()
+    assert rows[0]["status"] == "missing"
+
+
 def test_future_week_rejected(client, chair):
-    start = date.today() + timedelta(days=10)
+    start = house_today() + timedelta(days=10)
     client.post(
         "/terms",
         json={"name": "Later", "start_date": start.isoformat(), "end_date": (start + timedelta(days=30)).isoformat(), "due_weekday": 6, "due_time": "23:59"},
@@ -111,7 +169,7 @@ def test_members_cannot_use_each_others_data(client, chair, term):
     assert all(w["classes"] == [] for w in client.get("/submissions/me", headers=alex).json()["weeks"])
 
 
-def test_chair_table_filters_and_flags(client, chair, term):
+def test_chair_table_filters_and_flags(client, chair, term, travel):
     _, low = register(client, "Low", "low@test.com", pledge_class="Fall 2024")
     _, high = register(client, "High", "high@test.com", pledge_class="Spring 2025")
     lc = add_course(client, low, "CIS 501")
@@ -119,9 +177,12 @@ def test_chair_table_filters_and_flags(client, chair, term):
     weeks = weeks_oldest_first(client, low)
     w2, w3 = weeks[1]["id"], weeks[2]["id"]
 
+    travel(during(weeks[1]))
     submit(client, low, w2, {lc: 85})
+    travel(during(weeks[2]))
     submit(client, low, w3, {lc: 60})
     submit(client, high, w3, {hc: 95})
+    travel()
 
     rows = client.get(f"/members?week_id={w3}", headers=chair).json()
     by_name = {r["name"]: r for r in rows}
@@ -130,10 +191,9 @@ def test_chair_table_filters_and_flags(client, chair, term):
     assert "CIS 501 below 70%" in labels
     assert "CIS 501 down 25%" in labels
     assert "GPA down 2" in labels
-    assert "Late" in labels
     assert by_name["Low"]["gpa_change"] == -2.0
 
-    assert [r["name"] for r in client.get(f"/members?week_id={w3}&flag=any", headers=chair).json()] == ["High", "Low"]
+    assert [r["name"] for r in client.get(f"/members?week_id={w3}&flag=any", headers=chair).json()] == ["Low"]
     assert [r["name"] for r in client.get(f"/members?week_id={w3}&flag=class_below", headers=chair).json()] == ["Low"]
     assert [r["name"] for r in client.get(f"/members?week_id={w3}&pledge_class=Spring%202025", headers=chair).json()] == ["High"]
     assert [r["name"] for r in client.get(f"/members?week_id={w3}&sort=gpa", headers=chair).json()] == ["Low", "High"]
@@ -149,14 +209,16 @@ def test_chair_table_filters_and_flags(client, chair, term):
     assert client.get(f"/members?week_id={w3}&flag=class_below", headers=chair).json() == []
 
 
-def test_stats(client, chair, term):
+def test_stats(client, chair, term, travel):
     _, alex = register(client, "Alex", "alex@test.com")
     a = add_course(client, alex, "CIS 501")
     weeks = weeks_oldest_first(client, alex)
+    travel(during(weeks[2]))
     submit(client, alex, weeks[2]["id"], {a: 85})
+    travel()
     stats = client.get("/stats/weekly", headers=chair).json()
     assert [s["missing"] for s in stats] == [1, 1, 0, 0]
-    assert stats[2]["late"] == 1
+    assert stats[2]["on_time"] == 1
     assert stats[2]["avg_gpa"] == 3.0
 
 
@@ -184,7 +246,7 @@ def test_settings_validation(client, chair):
 
 
 def test_future_term_does_not_replace_current(client, chair, term):
-    start = date.today() + timedelta(days=90)
+    start = house_today() + timedelta(days=90)
     client.post(
         "/terms",
         json={"name": "Next", "start_date": start.isoformat(), "end_date": (start + timedelta(days=100)).isoformat(), "due_weekday": 6, "due_time": "23:59"},
@@ -207,19 +269,20 @@ def test_blank_and_repeat_course_actions(client, chair, term):
     assert client.delete(f"/courses/{cid}", headers=member).status_code == 400
 
 
-def test_old_week_uses_the_classes_from_that_week(client, chair, term):
+def test_old_week_uses_the_classes_from_that_week(client, chair, term, travel):
     _, member = register(client, "Alex", "alex@test.com")
     a = add_course(client, member, "CIS 501")
     b = add_course(client, member, "MATH 221")
     weeks = weeks_oldest_first(client, member)
     first = weeks[0]["id"]
+    travel(during(weeks[0]))
     assert submit(client, member, first, {a: 80, b: 90}).status_code == 200
+    travel()
 
-    # drop MATH now, then fix week 1, which still had MATH
+    # drop MATH now, week 1 still had MATH
     client.delete(f"/courses/{b}", headers=member)
     codes = [c["code"] for c in client.get(f"/weeks/{first}/courses", headers=member).json()]
     assert codes == ["CIS 501", "MATH 221"]
-    assert submit(client, member, first, {a: 85, b: 90}).status_code == 200
     # the current week only has CIS
     current = weeks[-1]["id"]
     assert [c["code"] for c in client.get(f"/weeks/{current}/courses", headers=member).json()] == ["CIS 501"]
@@ -227,11 +290,11 @@ def test_old_week_uses_the_classes_from_that_week(client, chair, term):
     assert submit(client, member, current, {a: 85}).status_code == 200
 
     week1 = client.get("/submissions/me", headers=member).json()["weeks"][0]
-    assert {c["code"]: c["percent"] for c in week1["classes"]} == {"CIS 501": 85, "MATH 221": 90}
+    assert {c["code"]: c["percent"] for c in week1["classes"]} == {"CIS 501": 80, "MATH 221": 90}
 
 
 def test_term_limits(client, chair):
-    start = date.today()
+    start = house_today()
     base = {"name": "T", "start_date": start.isoformat(), "due_weekday": 6, "due_time": "23:59"}
     too_long = client.post("/terms", json={**base, "end_date": (start + timedelta(days=400)).isoformat()}, headers=chair)
     assert too_long.status_code == 400
@@ -244,3 +307,92 @@ def test_term_limits(client, chair):
 def test_scale_blank_letter(client, chair):
     scale = [{"letter": " ", "min_percent": 90, "points": 4}, {"letter": "F", "min_percent": 0, "points": 0}]
     assert client.put("/settings/grade-scale", json=scale, headers=chair).status_code == 400
+
+
+def test_members_table_shows_the_latest_gpa_when_a_week_is_missed(client, chair, term, travel):
+    _, member = register(client, "Alex", "alex@test.com")
+    a = add_course(client, member, "CIS 501")
+    weeks = weeks_oldest_first(client, member)
+    w2, w3, w4 = weeks[1], weeks[2], weeks[3]
+
+    travel(during(w2))
+    submit(client, member, w2["id"], {a: 75})
+    travel(during(w3))
+    submit(client, member, w3["id"], {a: 85})
+    # a week into week 5, so week 4 is past due with nothing sent
+    travel(during(w4) + timedelta(days=7))
+
+    row = client.get(f"/members?week_id={w4['id']}", headers=chair).json()[0]
+    assert row["status"] == "missing"
+    assert row["gpa"] == 3.0
+    assert row["gpa_change"] == 1.0
+    assert row["gpa_week"] == 3
+    assert [c["percent"] for c in row["classes"]] == [85]
+    assert [f["kind"] for f in row["flags"]] == ["missing"]
+    assert row["screenshot_id"] is None
+
+    # a submitted week reports itself
+    row = client.get(f"/members?week_id={w3['id']}", headers=chair).json()[0]
+    assert row["gpa_week"] == 3
+    assert row["status"] == "on_time"
+
+
+def test_change_skips_a_missed_week(client, chair, term, travel):
+    _, member = register(client, "Alex", "alex@test.com")
+    a = add_course(client, member, "CIS 501")
+    weeks = weeks_oldest_first(client, member)
+
+    travel(during(weeks[1]))
+    submit(client, member, weeks[1]["id"], {a: 85})
+    travel(during(weeks[3]))
+    submit(client, member, weeks[3]["id"], {a: 95})
+    travel()
+
+    history = client.get("/submissions/me", headers=member).json()["weeks"]
+    assert history[2]["status"] == "missing"
+    assert history[2]["gpa_change"] is None
+    # week 4 is compared with week 2
+    assert history[3]["gpa_change"] == 1.0
+    assert history[3]["classes"][0]["change"] == 10.0
+
+
+def test_drop_flags_fire_across_a_missed_week(client, chair, term, travel):
+    _, member = register(client, "Alex", "alex@test.com")
+    a = add_course(client, member, "CIS 501")
+    weeks = weeks_oldest_first(client, member)
+
+    travel(during(weeks[1]))
+    submit(client, member, weeks[1]["id"], {a: 95})
+    travel(during(weeks[3]))
+    submit(client, member, weeks[3]["id"], {a: 75})
+    travel()
+
+    row = client.get(f"/members?week_id={weeks[3]['id']}", headers=chair).json()[0]
+    labels = [f["label"] for f in row["flags"]]
+    assert "GPA down 2" in labels
+    assert "CIS 501 down 20%" in labels
+    assert row["gpa_change"] == -2.0
+
+
+def test_house_average_uses_each_members_latest_gpa(client, chair, term, travel):
+    _, alex = register(client, "Alex", "alex@test.com")
+    _, sam = register(client, "Sam", "sam@test.com")
+    a = add_course(client, alex, "CIS 501")
+    s = add_course(client, sam, "CIS 501")
+    weeks = weeks_oldest_first(client, alex)
+
+    travel(during(weeks[1]))
+    submit(client, alex, weeks[1]["id"], {a: 85})
+    travel(during(weeks[2]))
+    submit(client, sam, weeks[2]["id"], {s: 95})
+    travel()
+
+    stats = client.get("/stats/weekly", headers=chair).json()
+    # nobody has grades in week 1
+    assert stats[0]["avg_gpa"] is None
+    assert stats[1]["avg_gpa"] == 3.0
+    # alex's week 2 GPA carries into week 3, next to sam's
+    assert stats[2]["avg_gpa"] == 3.5
+    # nobody sent week 4, the average still shows everyone's latest
+    assert stats[3]["avg_gpa"] == 3.5
+    assert stats[3]["missing"] == 0 and stats[3]["on_time"] == 0

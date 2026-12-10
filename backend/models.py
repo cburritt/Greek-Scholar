@@ -1,9 +1,11 @@
 import re
-from datetime import date, datetime, time
+from datetime import date, time
 from typing import Optional
 
 from pydantic import NaiveDatetime, field_validator
 from sqlmodel import Field, SQLModel, UniqueConstraint
+
+from clock import house_now
 
 # tables
 
@@ -14,7 +16,7 @@ class User(SQLModel, table=True):
     password_hash: str
     role: str = "member"  # member or chair
     pledge_class: str = ""
-    created_at: NaiveDatetime = Field(default_factory=datetime.now)
+    created_at: NaiveDatetime = Field(default_factory=house_now)
     # deactivated members cannot log in and are hidden from the chair views
     active: bool = True
 
@@ -43,7 +45,7 @@ class Course(SQLModel, table=True):
     code: str
     name: str = ""
     credits: int
-    created_at: NaiveDatetime = Field(default_factory=datetime.now)
+    created_at: NaiveDatetime = Field(default_factory=house_now)
     # dropped classes are kept so old weeks still show them
     dropped_at: Optional[NaiveDatetime] = None
 
@@ -56,8 +58,8 @@ class Submission(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.id", index=True)
     week_id: int = Field(foreign_key="week.id")
     # first time they submitted, used for late
-    submitted_at: NaiveDatetime = Field(default_factory=datetime.now)
-    updated_at: NaiveDatetime = Field(default_factory=datetime.now)
+    submitted_at: NaiveDatetime = Field(default_factory=house_now)
+    updated_at: NaiveDatetime = Field(default_factory=house_now)
 
 
 class ClassGrade(SQLModel, table=True):
@@ -79,7 +81,7 @@ class Screenshot(SQLModel, table=True):
     file_name: str
     content_type: str
     size: int
-    uploaded_at: NaiveDatetime = Field(default_factory=datetime.now)
+    uploaded_at: NaiveDatetime = Field(default_factory=house_now)
 
 
 class GradeScale(SQLModel, table=True):
@@ -115,7 +117,7 @@ class FlagMute(SQLModel, table=True):
     label: str = ""
     reason: str
     muted_by: int = Field(foreign_key="user.id")
-    created_at: NaiveDatetime = Field(default_factory=datetime.now)
+    created_at: NaiveDatetime = Field(default_factory=house_now)
 
 
 class Note(SQLModel, table=True):
@@ -124,8 +126,8 @@ class Note(SQLModel, table=True):
     week_id: Optional[int] = Field(default=None, foreign_key="week.id")
     author_id: int = Field(foreign_key="user.id")
     text: str
-    created_at: NaiveDatetime = Field(default_factory=datetime.now)
-    updated_at: NaiveDatetime = Field(default_factory=datetime.now)
+    created_at: NaiveDatetime = Field(default_factory=house_now)
+    updated_at: NaiveDatetime = Field(default_factory=house_now)
 
 
 class AuditLog(SQLModel, table=True):
@@ -140,7 +142,7 @@ class AuditLog(SQLModel, table=True):
     old_value: Optional[str] = None
     new_value: Optional[str] = None
     reason: str = ""
-    created_at: NaiveDatetime = Field(default_factory=datetime.now)
+    created_at: NaiveDatetime = Field(default_factory=house_now)
 
 
 # request and response shapes
@@ -265,6 +267,8 @@ class MemberRow(SQLModel):
     submitted_at: Optional[NaiveDatetime] = None
     gpa: Optional[float] = None
     gpa_change: Optional[float] = None
+    # the week gpa, gpa_change and classes came from, older than the chosen week if that one has no submission
+    gpa_week: Optional[int] = None
     classes: list[ClassResult] = []
     flags: list[FlagOut] = []
     screenshot_id: Optional[int] = None

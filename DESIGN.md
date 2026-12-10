@@ -8,11 +8,11 @@ The long-term goal is to support multiple houses and schools. The current versio
 
 ## How it works
 
-1. The chair sets up a **term**: first day, last day, and the weekly due day and time (e.g. Sundays at 11:59pm). Every week of the term is generated up front.
-2. Each member adds **their classes** for the term (course code, credits). They can add or drop classes at any time. A week's form asks for every current class, plus any class that was dropped *after* that week's deadline, so going back to fix an old week doesn't lose a dropped class's grade.
+1. The chair sets up a **term**: first day, last day, and the weekly due day and time (e.g. Sundays at 11:59pm, in the chapter's time zone). Every week of the term is generated up front.
+2. Each member adds **their classes** for the term (course code, credits). They can add or drop classes at any time. A week's form asks for every current class, plus any class that was dropped *after* that week's deadline, so a class dropped late in the week still gets its grade.
 3. Each week, the member enters a **current % for every class**. The app turns those into letter grades and a credit-weighted GPA using the house's grading scale.
-4. A submission made after the deadline still counts for the week it was due, but is marked **late**.
-5. Once a deadline passes, members who haven't submitted are marked **missing**.
+4. A member can only submit or update the **current week**: the newest week that has started. Once the next week starts, the old one is closed, even to updates. A submission made after the deadline but while the week is still the current one counts for that week and is marked **late**. With the usual setup, where the deadline is on the last day of the week, the next week starts right after the deadline, so late can only happen on a term's last week.
+5. Once a deadline passes, members who haven't submitted are marked **missing**, and a missed week stays missing for good, so the chair always sees that nothing came in that week.
 6. The chair decides which **flags** apply and what their thresholds are.
 7. Members can see their own history. The chair can see everyone's.
 
@@ -71,6 +71,10 @@ For each member and week:
 | `open` | not due yet, nothing submitted |
 | `not_member` | the week was due before they made an account |
 
+### Time zone
+
+All deadlines and timestamps are in the **chapter's time zone**, not the server's. It is set by `HOUSE_TZ` (default `America/Chicago`, Central), and can be changed with an environment variable of the same name. `backend/clock.py` has `house_now()` and `house_today()`, and every "now" in the backend comes from them, so a server running in UTC still marks a Sunday 8pm submission on time and doesn't mark anyone missing until 11:59pm chapter time has passed. Times are stored without a zone attached, and are all chapter time. Login token expiry is the one exception: it uses UTC, which is right for tokens.
+
 ## Grading
 
 Members enter a percent for each class (0–120, to allow extra credit). The default scale:
@@ -102,11 +106,23 @@ Flags are calculated whenever a week is loaded, so changing a rule updates the w
 | `late` | on | the week was submitted late |
 | `gpa_below` | 2.5 | GPA for the week is below the threshold |
 | `class_below` | 70% | any class is below the threshold |
-| `gpa_drop` | 0.3 | GPA dropped at least this much since the week before |
-| `class_drop` | 10% | a class dropped at least this much since the week before (only compares classes in both weeks) |
+| `gpa_drop` | 0.3 | GPA dropped at least this much since the member's previous submitted week |
+| `class_drop` | 10% | a class dropped at least this much since the member's previous submitted week (only compares classes in both weeks) |
 | `missed_in_row` | 2 | this many missing weeks in a row, ending at this week |
 
 Members never see flags.
+
+### GPA change
+
+A week's GPA **change** (and each class's change) compares it with the member's **previous submitted week**, not just the week before. If they missed week 3, week 4 is compared with week 2, so a missed week can't hide a drop from `gpa_drop` or `class_drop`. A week with no submission has no change.
+
+### Latest GPA
+
+The members table always shows each member's **most recent GPA**, even when the chosen week has nothing in it. If the chosen week has no submission, the row's `gpa`, `gpa_change` and class grades come from the member's newest submitted week up to the chosen one, and `gpa_week` says which week that was (null if they've never submitted). The row's `status`, `flags` and 📷 still come from the chosen week, so a missed week still says missing. Sorting by GPA or change uses these filled-in values. The table shows a small muted "from wk N" next to the GPA when it comes from an earlier week.
+
+The house **Avg GPA** (`/stats/weekly`, shown in the dashboard tile and the house trend line) works the same way: for each week it averages every member's latest recorded GPA up to that week, so it never goes blank on a week where nobody has submitted yet. Members who have never submitted aren't counted. It is only empty before anyone has sent any grades. The on time, late and missing counts are still just for that week.
+
+The history pages (`history.html` for the member, `member.html` for the chair) show a **Current GPA** summary at the top: the latest submitted GPA, its change, and which week it's from. It's worked out in the page from the history the page already loads, so there is no extra endpoint, and GPA is still never stored.
 
 ## Chair management
 
@@ -130,7 +146,7 @@ The chair can change one class's % on a week **that already has a submission**. 
 - The chair can't fill in a missing week. That week has to come from the member.
 - On-time/late status doesn't change
 - The member sees a **"corrected by chair"** marker on that grade, but not the reason
-- If the member resubmits that week later, their new values replace the correction, and the marker goes away. The resubmit is logged too.
+- If the member resubmits that week while it's still the current week, their new values replace the correction, and the marker goes away. The resubmit is logged too.
 
 ### Notes
 
@@ -223,16 +239,16 @@ Every management action, plus every member resubmit that changes a grade, adds a
 | POST | `/courses` | add a class (`code`, `name`, `credits`) |
 | DELETE | `/courses/{id}` | drop a class (kept for history) |
 | GET | `/weeks/{id}/courses` | the classes that belong to that week (see below) |
-| POST | `/submissions` | a form with `week_id`, `grades` (JSON: `[{course_id, percent}]`) and `screenshot` (image file), all required. Must include exactly that week's classes. Grades and screenshot are saved together or not at all. Resubmitting needs a new screenshot, replaces the grades and the old image, keeps the original submit time, and logs every changed grade. |
+| POST | `/submissions` | a form with `week_id`, `grades` (JSON: `[{course_id, percent}]`) and `screenshot` (image file), all required. `week_id` must be the current week (the newest started week), or it is rejected with 400 "You can only submit grades for the current week"; this applies to first submissions and resubmits alike. Must include exactly that week's classes. Grades and screenshot are saved together or not at all. Resubmitting needs a new screenshot, replaces the grades and the old image, keeps the original submit time, and logs every changed grade. |
 | GET | `/submissions/me` | their history: every week with status, GPA, change, class grades |
 
 ### Chair
 | Method | Endpoint | Description |
 |---|---|---|
 | GET/POST | `/terms` | list terms / create a term (weeks are generated) |
-| GET | `/members` | one row per member for a week. Params: `week_id` (defaults to newest), `pledge_class`, `status` (`on_time`, `late`, `missing`, `open`, `submitted`), `flag` (a kind or `any`), `sort` (`name`, `gpa`, `change`) |
+| GET | `/members` | one row per member for a week. The GPA, change and classes are the member's latest submitted ones up to that week, with `gpa_week` saying which week (see Latest GPA). Params: `week_id` (defaults to newest), `pledge_class`, `status` (`on_time`, `late`, `missing`, `open`, `submitted`), `flag` (a kind or `any`), `sort` (`name`, `gpa`, `change`) |
 | GET | `/members/{id}/history` | one member's weeks with flags |
-| GET | `/stats/weekly` | per week: average GPA, on time, late, missing, expected |
+| GET | `/stats/weekly` | per week: average of each member's latest GPA up to that week (see Latest GPA), on time, late, missing, expected |
 | GET | `/pledge-classes` | for the filter dropdown |
 | GET/PUT | `/settings/flags` | flag rules |
 | PUT | `/settings/grade-scale` | replace the scale |
@@ -241,13 +257,15 @@ Every management action, plus every member resubmit that changes a grade, adds a
 
 | Page | Who | What |
 |---|---|---|
-| `index.html` | anyone | log in / create account (new members go to My classes) |
-| `submit.html` | member | pick a week (defaults to the oldest missing one), enter % per class with a live letter + GPA preview, and attach a required Canvas screenshot (file or paste). Shows a banner for missed weeks and the screenshot already sent for that week. |
+| `index.html` | anyone | log in / create account (new members go to My classes). The pledge class dropdown is built from today's date, so it never goes out of date: January–May is Spring, June–December is Fall, and it lists next season first, then this season, then back about 4 years (9 options, newest first). It starts on a "Choose your pledge class" placeholder that has to be changed. The backend still takes any pledge class text up to 40 characters. |
+| `submit.html` | member | always the current week (shown as text, there is no week picker), enter % per class with a live letter + GPA preview, and attach a required Canvas screenshot (file or paste). Shows a banner saying missed weeks were recorded as missed and can't be submitted now, and the screenshot already sent for this week. |
 | `classes.html` | member | add / drop classes, see dropped ones |
-| `history.html` | member | GPA chart, class grade chart, week-by-week table |
-| `chair.html` | chair | house trend chart + stats for the week, members table with filters and a 📷 next to members who attached a screenshot. Opens on the newest week that is already due. |
-| `member.html` | chair | one member's charts, week table with flags, 📷 to view each week's Canvas screenshot, and the management tools |
+| `history.html` | member | Current GPA summary, GPA chart, class grade chart, week-by-week table |
+| `chair.html` | chair | house trend chart + stats for the week, members table with filters, a 📷 next to members who attached a screenshot, and "from wk N" next to a GPA that comes from an earlier week. Opens on the newest week that is already due. |
+| `member.html` | chair | Current GPA summary in the header, one member's charts, week table with flags, 📷 to view each week's Canvas screenshot, and the management tools |
 | `settings.html` | chair | flag rules, grading scale, create a term |
+
+On both history pages the "All weeks" table scrolls inside its own box (up to 60% of the screen height), with the header row pinned to the top and the Week column pinned to the left, so the column names stay in view on long terms.
 
 `api.js` has every call to the backend, `app.js` has shared helpers (header, badges, formatting), and `charts.js` has the charts and history table.
 
@@ -263,6 +281,7 @@ scholarship-tracker/
     audit.py           # writes change log rows
     screenshots.py     # canvas screenshot checks, storage and the image route
     tracking.py        # weeks, statuses, history, flags
+    clock.py           # the chapter's time zone (HOUSE_TZ), house_now() and house_today()
     grading.py         # grade scale and gpa math
     models.py          # tables and request/response shapes
     database.py        # sqlite setup and default settings
@@ -387,4 +406,5 @@ Reading grades straight from Canvas isn't possible right now: K-State blocks stu
 - Exports (CSV / PDF) for nationals
 - Transcript verification at the end of the term
 - Handing off the chair role when officers change
+- Chair manages the pledge class list
 - Postgres and deployment

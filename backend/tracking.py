@@ -1,8 +1,9 @@
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Optional
 
 from sqlmodel import Session, select
 
+from clock import house_now, house_today
 from grading import calc_gpa, letter_and_points
 from models import (
     ClassGrade,
@@ -41,7 +42,7 @@ def current_term(session: Session) -> Optional[Term]:
     # the newest term that has started, so setting up next term early does not hide this one
     terms = session.exec(select(Term).order_by(Term.start_date.desc())).all()
     for term in terms:
-        if term.start_date <= date.today():
+        if term.start_date <= house_today():
             return term
     # only future terms exist, use the soonest one
     if terms:
@@ -68,7 +69,7 @@ def term_weeks(session: Session, term: Term) -> list[Week]:
 
 
 def started_weeks(session: Session, term: Term) -> list[Week]:
-    today = date.today()
+    today = house_today()
     return [w for w in term_weeks(session, term) if w.start_date <= today]
 
 
@@ -93,7 +94,7 @@ def user_history(
     rules: Optional[list[FlagRule]] = None,
 ) -> list[WeekResult]:
     # one entry per week, oldest first, with changes and flags filled in
-    now = datetime.now()
+    now = house_now()
     week_ids = [w.id for w in weeks]
 
     submissions = session.exec(
@@ -115,6 +116,7 @@ def user_history(
     shot_by_sub = {s.submission_id: s.id for s in shots}
 
     results = []
+    # the member's most recent earlier week that has a submission
     previous = None
     for week in weeks:
         sub = sub_by_week.get(week.id)
@@ -148,7 +150,7 @@ def user_history(
             result.classes.sort(key=lambda c: c.code)
             result.gpa = calc_gpa(gpa_entries)
 
-        # compare to the week right before this one
+        # compare to their previous submitted week, so a missed week in between doesn't hide a change
         if previous is not None and previous.gpa is not None and result.gpa is not None:
             result.gpa_change = round(result.gpa - previous.gpa, 2)
         if previous is not None:
@@ -159,7 +161,8 @@ def user_history(
                     c.change = round(c.percent - prev.percent, 1)
 
         results.append(result)
-        previous = result
+        if sub is not None:
+            previous = result
 
     if rules is not None:
         mutes = session.exec(

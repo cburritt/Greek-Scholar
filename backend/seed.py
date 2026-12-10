@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 
 from audit import fmt_percent, log
 from auth import hash_password
+from clock import house_now
 from database import create_db, engine
 from models import (
     ClassGrade,
@@ -95,7 +96,7 @@ def seed_sample(session: Session, term: Term):
 
     rng = random.Random(42)
     weeks = session.exec(select(Week).where(Week.term_id == term.id).order_by(Week.number)).all()
-    now = datetime.now()
+    now = house_now()
     started = [w for w in weeks if w.start_date <= now.date()]
 
     for i, (name, pledge_class, trend) in enumerate(SAMPLE_MEMBERS):
