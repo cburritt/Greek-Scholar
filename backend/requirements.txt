@@ -5,3 +5,4 @@ bcrypt
 pyjwt
 python-multipart
 pillow
+tzdata

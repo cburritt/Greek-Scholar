@@ -2,6 +2,20 @@
 
 const charts = {};
 
+// match the chart text and gridlines to the rest of the app
+if (window.Chart) {
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  Chart.defaults.font.size = 12;
+  Chart.defaults.color = "#64748b";
+  Chart.defaults.borderColor = "#eef2f7";
+  Chart.defaults.plugins.legend.labels.usePointStyle = true;
+  Chart.defaults.plugins.legend.labels.boxWidth = 8;
+  Chart.defaults.plugins.legend.labels.boxHeight = 8;
+  Chart.defaults.elements.line.borderWidth = 2.5;
+  Chart.defaults.elements.point.radius = 3;
+  Chart.defaults.elements.bar.borderRadius = 4;
+}
+
 function drawChart(canvasId, config) {
   // redraws replace the old chart on the same canvas
   if (charts[canvasId]) {
@@ -83,14 +97,14 @@ function renderHouseChart(canvasId, stats) {
           type: "bar",
           label: "Missing",
           data: stats.map((s) => s.missing),
-          backgroundColor: "rgba(217, 83, 79, 0.35)",
+          backgroundColor: "rgba(225, 29, 72, 0.25)",
           yAxisID: "count",
         },
         {
           type: "bar",
           label: "Late",
           data: stats.map((s) => s.late),
-          backgroundColor: "rgba(230, 162, 60, 0.4)",
+          backgroundColor: "rgba(217, 119, 6, 0.3)",
           yAxisID: "count",
         },
       ],
@@ -103,6 +117,22 @@ function renderHouseChart(canvasId, stats) {
       },
     },
   });
+}
+
+// the latest submitted gpa, its change since the submission before it, and which week it came from
+function renderGpaSummary(boxId, weeks) {
+  const box = document.getElementById(boxId);
+  box.innerHTML = "";
+  const latest = [...weeks].reverse().find((w) => w.submitted_at);
+  const stat = el("div", { class: "stat gpa-summary" });
+  stat.appendChild(el("div", { class: "label" }, "Current GPA"));
+  const num = el("div", { class: "num" }, latest ? formatGpa(latest.gpa) : "–");
+  if (latest) {
+    num.appendChild(changeCell(latest.gpa_change, 2, ""));
+  }
+  stat.appendChild(num);
+  stat.appendChild(el("div", { class: "foot" }, latest ? "From week " + latest.number : "No grades submitted yet"));
+  box.appendChild(stat);
 }
 
 // newest week first, one column per class

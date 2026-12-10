@@ -1,5 +1,4 @@
 import json
-from datetime import date, datetime
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -8,6 +7,7 @@ from sqlmodel import Session, select
 
 from audit import fmt_percent, log
 from auth import require_member
+from clock import house_now, house_today
 from database import get_session
 from grading import load_scale
 from models import (
@@ -80,7 +80,7 @@ def drop_course(course_id: int, user: User = Depends(require_member), session: S
         raise HTTPException(status_code=400, detail=f"{course.code} is already dropped")
 
     # keep the row so past weeks still show it
-    course.dropped_at = datetime.now()
+    course.dropped_at = house_now()
     session.add(course)
     session.commit()
     return {"message": f"Dropped {course.code}"}
@@ -128,10 +128,13 @@ def submit_week(
     week = session.get(Week, data.week_id)
     if week is None or week.term_id != term.id:
         raise HTTPException(status_code=404, detail="Week not found")
-    if week.start_date > date.today():
+    if week.start_date > house_today():
         raise HTTPException(status_code=400, detail="That week has not started yet")
+    # only the newest started week can be sent or updated, missed weeks stay missing
+    if week.id != started_weeks(session, term)[-1].id:
+        raise HTTPException(status_code=400, detail="You can only submit grades for the current week")
 
-    # a past week uses the classes they had that week, so a dropped class keeps its old grades
+    # uses the classes they had that week, so a class dropped after the deadline keeps its grade
     active = classes_for_week(session, user, term.id, week)
     if not active:
         raise HTTPException(status_code=400, detail="Add your classes before submitting grades")
@@ -183,7 +186,7 @@ def save_submission(session, user, week, sub, data, file_name, content_type, siz
         # flush gets the id without saving, so a failure below saves nothing
         session.flush()
     else:
-        sub.updated_at = datetime.now()
+        sub.updated_at = house_now()
         session.add(sub)
         old = session.exec(select(ClassGrade).where(ClassGrade.submission_id == sub.id)).all()
         for g in old:
@@ -220,7 +223,7 @@ def save_submission(session, user, week, sub, data, file_name, content_type, siz
         shot.file_name = file_name
         shot.content_type = content_type
         shot.size = size
-        shot.uploaded_at = datetime.now()
+        shot.uploaded_at = house_now()
     session.add(shot)
 
     session.commit()

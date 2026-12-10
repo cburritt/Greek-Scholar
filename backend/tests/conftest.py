@@ -4,7 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlmodel import Session, SQLModel, select  # noqa: E402
 
+import clock  # noqa: E402
 from auth import hash_password  # noqa: E402
 from database import create_db, engine  # noqa: E402
 from main import app  # noqa: E402
@@ -38,6 +39,21 @@ def client():
 
 
 @pytest.fixture
+def travel(monkeypatch):
+    # travel(house_time) makes the app's clock read that chapter time, travel() goes back to the real clock
+    real = clock.utc_now
+
+    def go(house_time=None):
+        if house_time is None:
+            monkeypatch.setattr(clock, "utc_now", real)
+            return
+        instant = house_time.replace(tzinfo=clock.HOUSE_ZONE).astimezone(timezone.utc)
+        monkeypatch.setattr(clock, "utc_now", lambda: instant)
+
+    return go
+
+
+@pytest.fixture
 def chair(client):
     with Session(engine) as s:
         s.add(User(name="Chair", email="chair@test.com", password_hash=hash_password(PASSWORD), role="chair"))
@@ -48,13 +64,13 @@ def chair(client):
 @pytest.fixture
 def term(client, chair):
     # started three weeks ago, due the day before each new week starts
-    start = date.today() - timedelta(days=21)
+    start = clock.house_today() - timedelta(days=21)
     res = client.post(
         "/terms",
         json={
             "name": "Test Term",
             "start_date": start.isoformat(),
-            "end_date": (date.today() + timedelta(days=60)).isoformat(),
+            "end_date": (clock.house_today() + timedelta(days=60)).isoformat(),
             "due_weekday": (start.weekday() + 6) % 7,
             "due_time": "23:59",
         },
@@ -82,7 +98,7 @@ def register(client, name, email, pledge_class="Fall 2025", backdate=True):
         # pretend they joined before the term so old weeks count
         with Session(engine) as s:
             user = s.get(User, body["user"]["id"])
-            user.created_at = datetime.now() - timedelta(days=60)
+            user.created_at = clock.house_now() - timedelta(days=60)
             s.add(user)
             s.commit()
     return body["user"]["id"], headers(body["access_token"])
@@ -92,6 +108,11 @@ def weeks_oldest_first(client, auth):
     res = client.get("/weeks", headers=auth)
     assert res.status_code == 200, res.text
     return list(reversed(res.json()))
+
+
+def during(week):
+    # noon on the first day of a week from /weeks, before its deadline
+    return datetime.combine(date.fromisoformat(week["start_date"]), time(12))
 
 
 def add_course(client, auth, code, credits=3):

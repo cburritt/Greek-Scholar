@@ -38,6 +38,8 @@ This is a tiny server that tells the browser not to cache, so code changes show 
 
 Then open http://localhost:5500
 
+Deadlines use the chapter's time zone, Central by default. To use a different one, set `HOUSE_TZ` before starting the backend (and before running `seed.py`), e.g. `$env:HOUSE_TZ = "America/New_York"` in PowerShell. Any IANA zone name works.
+
 The API docs are at http://localhost:8000/docs
 
 ## Demo logins

@@ -1,5 +1,4 @@
 from contextlib import asynccontextmanager
-from datetime import datetime
 from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -19,6 +18,7 @@ from auth import (
     hash_password,
     verify_password,
 )
+from clock import house_now
 from database import create_db, get_session
 from grading import load_scale
 from models import (
@@ -142,7 +142,7 @@ def get_weeks(user: User = Depends(get_current_user), session: Session = Depends
         ).all()
         subs = {s.week_id: s for s in rows}
 
-    now = datetime.now()
+    now = house_now()
     out = []
     for w in reversed(weeks):
         item = WeekOut(id=w.id, number=w.number, start_date=w.start_date, due_at=w.due_at)

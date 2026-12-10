@@ -11,6 +11,8 @@
   <header id="header"></header>
 
   <main>
+    <div class="gpa-summary-box" id="gpa-summary"></div>
+
     <div class="card">
       <h2>My GPA by week</h2>
       <div class="chart-box"><canvas id="gpa-chart"></canvas></div>
@@ -23,7 +25,7 @@
 
     <div class="card">
       <h2>All weeks</h2>
-      <div class="table-wrap">
+      <div class="table-wrap scroll-y">
         <table>
           <thead id="table-head"></thead>
           <tbody id="table-body"></tbody>
@@ -41,6 +43,7 @@
 
     async function load() {
       const history = await getMyHistory();
+      renderGpaSummary("gpa-summary", history.weeks);
       renderGpaChart("gpa-chart", history.weeks);
       renderClassChart("class-chart", history.weeks);
       renderHistoryTable(history.weeks, false);

@@ -7,11 +7,13 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
+  <header class="auth-brand">
+    <span class="brand-mark">GS</span>
     <h1>Greek Scholar</h1>
+    <p>Weekly grades for your chapter, all in one place.</p>
   </header>
 
-  <main>
+  <main class="auth">
     <div class="two-col">
       <form class="card" id="login-form">
         <h2>Log in</h2>
@@ -28,16 +30,11 @@
         <label>Password <input type="password" id="reg-password" required minlength="8"></label>
         <label>Pledge class
           <select id="reg-pledge" required>
-            <option value="Fall 2026">Fall 2026</option>
-            <option value="Spring 2026">Spring 2026</option>
-            <option value="Fall 2025">Fall 2025</option>
-            <option value="Spring 2025">Spring 2025</option>
-            <option value="Fall 2024">Fall 2024</option>
-            <option value="Spring 2024">Spring 2024</option>
+            <option value="" selected>Choose your pledge class</option>
           </select>
         </label>
-        <label style="display: flex; gap: 8px; align-items: flex-start;">
-          <input type="checkbox" id="reg-consent" required style="margin-top: 2px;">
+        <label style="display: flex; gap: 10px; align-items: flex-start; font-weight: 400;">
+          <input type="checkbox" id="reg-consent" required style="margin-top: 3px;">
           I agree to share my grades, and the Canvas screenshots I upload with them, with my house's scholarship chair.
         </label>
         <button type="submit">Create account</button>
@@ -53,6 +50,12 @@
     if (existing) {
       window.location.href = homeFor(existing);
     }
+
+    // the pledge class list is built from today's date so it never goes out of date
+    const pledgeSelect = document.getElementById("reg-pledge");
+    pledgeClassOptions(new Date()).forEach((name) => {
+      pledgeSelect.appendChild(el("option", { value: name }, name));
+    });
 
     document.getElementById("login-form").addEventListener("submit", async (e) => {
       e.preventDefault();

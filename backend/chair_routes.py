@@ -116,7 +116,10 @@ def members(
 
     rows = []
     for u in all_members(session, pledge_class, include_inactive):
-        week = user_history(session, u, weeks, scale, rules)[-1]
+        history = user_history(session, u, weeks, scale, rules)
+        week = history[-1]
+        # grades come from the newest submitted week up to the chosen one, status and flags stay from the chosen week
+        latest = next((w for w in reversed(history) if w.submitted_at is not None), None)
         rows.append(
             MemberRow(
                 user_id=u.id,
@@ -126,9 +129,10 @@ def members(
                 active=u.active,
                 status=week.status,
                 submitted_at=week.submitted_at,
-                gpa=week.gpa,
-                gpa_change=week.gpa_change,
-                classes=week.classes,
+                gpa=latest.gpa if latest else None,
+                gpa_change=latest.gpa_change if latest else None,
+                gpa_week=latest.number if latest else None,
+                classes=latest.classes if latest else [],
                 flags=week.flags,
                 screenshot_id=week.screenshot_id,
             )
@@ -183,14 +187,17 @@ def weekly_stats(chair: User = Depends(require_chair), session: Session = Depend
     histories = [user_history(session, u, weeks, scale) for u in all_members(session)]
 
     stats = []
+    # each member's latest recorded gpa so far, so the house average never goes blank on a week nobody sent
+    latest = [None] * len(histories)
     for i, week in enumerate(weeks):
-        gpas = []
         counts = {"on_time": 0, "late": 0, "missing": 0, "open": 0, "not_member": 0}
-        for history in histories:
+        for j, history in enumerate(histories):
             entry = history[i]
             counts[entry.status] += 1
             if entry.gpa is not None:
-                gpas.append(entry.gpa)
+                latest[j] = entry.gpa
+
+        gpas = [g for g in latest if g is not None]
 
         avg = None
         if gpas:
