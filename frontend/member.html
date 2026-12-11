@@ -20,15 +20,16 @@
     <div class="card">
       <div class="title-row">
         <div>
-          <p class="muted">Viewing as chair · you are not logged in as this member</p>
+          <p class="muted" id="viewing-note">Viewing as chair · you are not logged in as this member</p>
           <h2 id="member-name"></h2>
           <p class="muted" id="member-info"></p>
           <div class="gpa-summary-box" id="gpa-summary"></div>
         </div>
         <div class="row" id="member-actions">
-          <button type="button" class="secondary small" id="edit-btn">Edit</button>
-          <button type="button" class="secondary small" id="active-btn"></button>
-          <button type="button" class="secondary danger small" id="delete-btn">Delete</button>
+          <button type="button" class="secondary small" id="edit-btn" data-write>Edit</button>
+          <button type="button" class="secondary small" id="chair-btn" data-write hidden>Make chair</button>
+          <button type="button" class="secondary small" id="active-btn" data-write></button>
+          <button type="button" class="secondary danger small" id="delete-btn" data-write>Delete</button>
         </div>
       </div>
       <div id="member-classes"></div>
@@ -48,7 +49,7 @@
 
     <div class="card">
       <h3>All weeks</h3>
-      <p class="muted">Mute a flag to stop it counting in the members table. It stays here, grayed out. "Correct" fixes a grade the member already submitted.</p>
+      <p class="muted" id="weeks-help">Mute a flag to stop it counting in the members table. It stays here, grayed out. "Correct" fixes a grade the member already submitted.</p>
       <div class="table-wrap scroll-y">
         <table>
           <thead id="table-head"></thead>
@@ -59,7 +60,7 @@
     </div>
 
     <div class="two-col">
-      <div class="card">
+      <div class="card" id="notes-card">
         <h3>Notes <span class="muted">· only you can see these</span></h3>
         <form id="note-form">
           <label>New note <textarea id="note-text" rows="3" maxlength="2000" required></textarea></label>
@@ -89,6 +90,8 @@
     }
     let member = null;
     let weeks = [];
+    // the chair is a member too, and can't manage their own grades, flags or notes
+    let isSelf = false;
 
     // go back to the members table with the same week and filters
     const from = new URLSearchParams(window.location.search).get("from");
@@ -115,6 +118,8 @@
       const [history, notes, log] = await Promise.all([getMemberHistory(memberId), getNotes(memberId), getMemberLog(memberId)]);
       member = history.user;
       weeks = history.weeks;
+      isSelf = user.role === "member" && member.id === user.id;
+      showSelfView();
 
       document.getElementById("member-name").textContent = member.name;
       document.getElementById("member-info").textContent = member.email + " · pledge class " + (member.pledge_class || "none");
@@ -140,7 +145,7 @@
       renderGpaSummary("gpa-summary", weeks);
       renderGpaChart("gpa-chart", weeks);
       renderClassChart("class-chart", weeks);
-      renderHistoryTable(weeks, true, { onMute, onUnmute, onCorrect, onScreenshot });
+      renderHistoryTable(weeks, true, { onMute, onUnmute, onCorrect, onScreenshot, manage: !isSelf });
 
       const weekSelect = document.getElementById("note-week");
       const chosen = weekSelect.value;
@@ -151,6 +156,21 @@
 
       renderNotes(notes);
       renderLog(log);
+    }
+
+    // on their own page the chair sees their grades but can't change them
+    function showSelfView() {
+      document.getElementById("active-btn").hidden = isSelf;
+      document.getElementById("delete-btn").hidden = isSelf;
+      // only an active member who isn't already the chair can be handed the role
+      document.getElementById("chair-btn").hidden = isSelf || !member.active || member.is_chair;
+      document.getElementById("notes-card").hidden = isSelf;
+      document.getElementById("weeks-help").hidden = isSelf;
+      let note = "Viewing as chair · you are not logged in as this member";
+      if (isSelf) {
+        note = "This is you. Only the site admin can correct your grades, mute your flags or keep notes about you.";
+      }
+      document.getElementById("viewing-note").textContent = note;
     }
 
     // flags
@@ -229,9 +249,9 @@
         item.appendChild(el("p", { class: "note-text" }, n.text));
 
         const buttons = el("div", { class: "row" });
-        const edit = el("button", { type: "button", class: "link tiny" }, "edit");
+        const edit = el("button", { type: "button", class: "link tiny", "data-write": "" }, "edit");
         edit.addEventListener("click", () => onEditNote(n));
-        const del = el("button", { type: "button", class: "link tiny" }, "delete");
+        const del = el("button", { type: "button", class: "link tiny", "data-write": "" }, "delete");
         del.addEventListener("click", () => {
           if (confirm("Delete this note?")) {
             act("note-message", () => deleteNote(n.id));
@@ -290,6 +310,7 @@
       edit_member: "edited the member",
       deactivate: "deactivated the member",
       reactivate: "reactivated the member",
+      handoff: "made them the chair",
     };
 
     function renderLog(rows) {
@@ -368,6 +389,31 @@
         return;
       }
       act("member-message", () => action(memberId, values.reason));
+    });
+
+    document.getElementById("chair-btn").addEventListener("click", async () => {
+      let help = "They'll get the chair tools.";
+      if (user.role === "member") {
+        help = "You'll go back to being a regular member and lose access to the chair tools.";
+      }
+      const ok = await formDialog("Make " + member.name + " the scholarship chair?", [], "Make chair", false, help);
+      if (!ok) {
+        return;
+      }
+      try {
+        await makeChair(memberId);
+      } catch (err) {
+        showMessage("member-message", err.message, "error");
+        return;
+      }
+      if (user.role !== "member") {
+        await load();
+        showMessage("member-message", member.name + " is now the chair.", "success");
+        return;
+      }
+      // a former chair goes home with their new permissions
+      const fresh = await refreshUser();
+      window.location.href = homeFor(fresh);
     });
 
     document.getElementById("delete-btn").addEventListener("click", async () => {

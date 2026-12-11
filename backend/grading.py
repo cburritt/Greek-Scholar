@@ -14,9 +14,10 @@ DEFAULT_SCALE = [
 ]
 
 
-def load_scale(session: Session) -> list[GradeScale]:
-    # highest first so the first match wins
-    return list(session.exec(select(GradeScale).order_by(GradeScale.min_percent.desc())).all())
+def load_scale(session: Session, house_id: int) -> list[GradeScale]:
+    # this house's scale, highest first so the first match wins
+    query = select(GradeScale).where(GradeScale.house_id == house_id).order_by(GradeScale.min_percent.desc())
+    return list(session.exec(query).all())
 
 
 def letter_and_points(percent: Optional[float], letter: Optional[str], scale: list[GradeScale]):

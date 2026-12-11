@@ -33,6 +33,11 @@
   box-sizing: border-box;
 }
 
+/* the hidden attribute always wins, even on buttons and flex boxes */
+[hidden] {
+  display: none !important;
+}
+
 html {
   -webkit-text-size-adjust: 100%;
 }
@@ -101,9 +106,35 @@ body.app {
   flex-shrink: 0;
 }
 
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .brand-name {
   font-size: 15px;
   font-weight: 600;
+}
+
+.brand-house {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nav-group {
+  margin: 14px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .side-nav {
@@ -187,7 +218,8 @@ body.app {
   color: var(--muted);
 }
 
-button.icon-btn {
+button.icon-btn,
+a.icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -200,7 +232,8 @@ button.icon-btn {
   border-radius: var(--radius-sm);
 }
 
-button.icon-btn:hover {
+button.icon-btn:hover,
+a.icon-btn:hover {
   background: var(--bg);
   color: var(--text);
 }
@@ -232,10 +265,19 @@ main.narrow {
     padding: 4px 0 18px;
   }
 
-  .brand-name,
+  .brand-text,
   .nav-link span:not(.icon),
   .side-user-text {
     display: none;
+  }
+
+  /* a thin line instead of the group label */
+  .nav-group {
+    width: 28px;
+    height: 0;
+    margin: 8px auto;
+    border-top: 1px solid var(--border);
+    font-size: 0;
   }
 
   .nav-link {
@@ -277,6 +319,18 @@ main.narrow {
   .brand {
     padding: 0;
     flex: 1;
+    min-width: 0;
+  }
+
+  /* a small divider between the member and chair links */
+  .nav-group {
+    flex-shrink: 0;
+    align-self: center;
+    width: 0;
+    height: 18px;
+    margin: 0 4px;
+    border-left: 1px solid var(--border);
+    font-size: 0;
   }
 
   .brand-mark {
@@ -630,6 +684,17 @@ button.secondary.danger:hover {
   padding: 12px 14px;
   font-size: 14px;
   margin-bottom: 20px;
+}
+
+.banner.success {
+  background: var(--success-soft);
+  color: var(--success-text);
+  border-color: #bbf7d0;
+}
+
+.card.welcome {
+  border-color: #c7d2fe;
+  background: var(--accent-soft);
 }
 
 .banner a {
@@ -1086,5 +1151,132 @@ main.auth .two-col {
   select,
   textarea {
     font-size: 16px;
+  }
+}
+
+/* admin pages */
+
+.secret-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--accent-soft);
+  border-radius: var(--radius-sm);
+}
+
+.secret {
+  flex: 1;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--accent-text);
+  word-break: break-all;
+}
+
+.join-code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.toolbar > label {
+  flex: 1;
+  min-width: 140px;
+  margin: 0;
+}
+
+.detail-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0 0 12px;
+}
+
+.detail-list dt {
+  color: var(--muted);
+}
+
+.detail-list dd {
+  margin: 0;
+}
+
+.empty-row td {
+  color: var(--muted);
+  text-align: center;
+}
+
+/* sign-up consent checkbox */
+
+label.consent {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-weight: 400;
+}
+
+label.consent input {
+  margin-top: 3px;
+}
+
+#not-started {
+  margin-top: 10px;
+}
+
+/* read-only view-as: a bar across the top of every page */
+
+.viewing-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  border-bottom: 1px solid #fcd34d;
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.viewing-banner span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viewing-banner button.link {
+  color: var(--warn-text);
+  text-decoration: underline;
+  font-weight: 600;
+}
+
+body.viewing {
+  padding-top: 36px;
+}
+
+body.viewing .sidebar {
+  top: 36px;
+  height: calc(100vh - 36px);
+}
+
+@media (max-width: 760px) {
+  body.viewing .sidebar {
+    height: auto;
   }
 }

@@ -1,4 +1,4 @@
-from conftest import PASSWORD, headers, login, register
+from conftest import PASSWORD, acting, first_house, headers, login, register
 
 
 def test_register_and_login(client):
@@ -11,7 +11,7 @@ def test_register_and_login(client):
 
 
 def test_register_rules(client):
-    base = {"name": "A", "email": "a@test.com", "password": PASSWORD, "pledge_class": "Fall 2025"}
+    base = {"join_code": first_house()[1], "name": "A", "email": "a@test.com", "password": PASSWORD, "pledge_class": "Fall 2025"}
     assert client.post("/register", json={**base, "password": "short"}).status_code == 422
     # bcrypt can only use 72 bytes
     assert client.post("/register", json={**base, "password": "x" * 73}).status_code == 422
@@ -25,10 +25,20 @@ def test_register_rules(client):
 def test_register_can_never_make_a_chair(client):
     res = client.post(
         "/register",
-        json={"name": "Sneaky", "email": "s@test.com", "password": PASSWORD, "pledge_class": "", "role": "chair"},
+        json={
+            "join_code": first_house()[1],
+            "name": "Sneaky",
+            "email": "s@test.com",
+            "password": PASSWORD,
+            "pledge_class": "",
+            "role": "admin",
+            "is_chair": True,
+            "status": "active",
+        },
     )
     assert res.status_code == 200
-    assert res.json()["user"]["role"] == "member"
+    user = res.json()["user"]
+    assert (user["role"], user["is_chair"], user["status"]) == ("member", False, "pending")
 
 
 def test_bad_logins_look_the_same(client):
@@ -52,7 +62,7 @@ def test_tokens(client):
     assert client.get("/me", headers=headers(forged)).status_code == 401
 
 
-def test_roles(client, chair, term):
+def test_roles(client, chair, term, admin, house):
     _, member = register(client, "Alex", "alex@test.com")
     chair_only = [
         ("get", "/members"),
@@ -72,5 +82,7 @@ def test_roles(client, chair, term):
             assert getattr(client, method)(path, headers=member, json={}).status_code in (403, 422)
 
     assert client.get("/members", headers=member).status_code == 403
-    assert client.post("/courses", json={"code": "X 1", "credits": 3}, headers=chair).status_code == 403
-    assert client.get("/submissions/me", headers=chair).status_code == 403
+    # the admin has no grades of their own
+    as_admin = acting(admin, house[0])
+    assert client.post("/courses", json={"code": "X 1", "credits": 3}, headers=as_admin).status_code == 403
+    assert client.get("/submissions/me", headers=as_admin).status_code == 403

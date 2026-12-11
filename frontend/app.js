@@ -25,32 +25,117 @@ const ICONS = {
   history: '<path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-5"/>',
   members: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  roster: '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/><line x1="9" y1="12" x2="15" y2="12"/><line x1="9" y1="16" x2="15" y2="16"/>',
+  houses: '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
+  back: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
+  key: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
 };
 
-// pages lists every page that should light up that link
-const NAV = {
-  member: [
-    { href: "submit.html", text: "Submit", icon: "submit", pages: ["submit.html"] },
-    { href: "classes.html", text: "My classes", icon: "classes", pages: ["classes.html"] },
-    { href: "history.html", text: "History", icon: "history", pages: ["history.html"] },
-  ],
-  chair: [
-    { href: "chair.html", text: "Members", icon: "members", pages: ["chair.html", "member.html"] },
-    { href: "settings.html", text: "Settings", icon: "settings", pages: ["settings.html"] },
-  ],
+// every sidebar link, pages lists every page that should light up that link
+const LINKS = {
+  submit: { href: "submit.html", text: "Submit", icon: "submit", pages: ["submit.html"] },
+  classes: { href: "classes.html", text: "My classes", icon: "classes", pages: ["classes.html"] },
+  history: { href: "history.html", text: "History", icon: "history", pages: ["history.html"] },
+  members: { href: "chair.html", text: "Members", icon: "members", pages: ["chair.html", "member.html"] },
+  roster: { href: "roster.html", text: "Roster", icon: "roster", pages: ["roster.html"] },
+  settings: { href: "settings.html", text: "Settings", icon: "settings", pages: ["settings.html"] },
+  houses: { href: "admin.html", text: "Houses", icon: "houses", pages: ["admin.html", "admin-house.html"] },
+  users: { href: "admin-users.html", text: "Users", icon: "members", pages: ["admin-users.html", "admin-user.html"] },
 };
 
-const ROLE_LABELS = {
-  member: "Member",
-  chair: "Scholarship chair",
-};
+const CHAIR_LINKS = ["members", "roster", "settings"];
+
+// a chair is a member with chair permission
+function isChair(user) {
+  return user.role === "member" && user.is_chair === true;
+}
+
+// the chair pages work for the chair, and for the admin after "open chair dashboard"
+function canUseChairPages(user) {
+  if (isChair(user)) {
+    return true;
+  }
+  return user.role === "admin" && adminHouse() !== null;
+}
+
+function roleLabel(user) {
+  if (user.role === "admin") {
+    return "Site admin";
+  }
+  if (isChair(user)) {
+    return "Scholarship chair";
+  }
+  return "Member";
+}
+
+// groups of links for the sidebar, a group can have a small label above it
+function navGroups(user) {
+  if (user.role === "admin") {
+    const groups = [{ label: "", links: ["houses", "users"] }];
+    const house = adminHouse();
+    if (house) {
+      groups.push({ label: "Chair · " + house.name, links: CHAIR_LINKS });
+    }
+    return groups;
+  }
+  const groups = [{ label: "", links: ["submit", "classes", "history"] }];
+  if (isChair(user)) {
+    groups.push({ label: "Chair", links: CHAIR_LINKS });
+  }
+  return groups;
+}
 
 function homeFor(user) {
-  if (user.role === "chair") {
+  if (user.role === "admin") {
+    return "admin.html";
+  }
+  if (user.status === "pending") {
+    return "waiting.html";
+  }
+  if (user.must_change_password) {
+    return "change-password.html";
+  }
+  if (isChair(user)) {
     return "chair.html";
   }
   return "submit.html";
+}
+
+// member pages take any house member, chair included
+function allowed(user, role) {
+  if (role === "admin") {
+    return user.role === "admin";
+  }
+  if (role === "chair") {
+    return canUseChairPages(user);
+  }
+  if (role === "member") {
+    return user.role === "member";
+  }
+  return false;
+}
+
+// pending users and people with a temporary password only see their own page
+function blockedPage(user) {
+  if (user.role !== "admin" && user.status === "pending") {
+    return "waiting.html";
+  }
+  if (user.must_change_password) {
+    return "change-password.html";
+  }
+  return null;
+}
+
+// pages anyone logged in can open, like changing your password
+function requireLogin() {
+  const user = currentUser();
+  if (!user) {
+    window.location.href = "index.html";
+    return null;
+  }
+  renderHeader(user);
+  return user;
 }
 
 // send them away if they are not logged in as the right role
@@ -60,12 +145,34 @@ function requireRole(role) {
     window.location.href = "index.html";
     return null;
   }
-  if (user.role !== role) {
+  const blocked = blockedPage(user);
+  if (blocked) {
+    window.location.href = blocked;
+    return null;
+  }
+  if (!allowed(user, role)) {
     window.location.href = homeFor(user);
     return null;
   }
   renderHeader(user);
+  recheckUser(role);
   return user;
+}
+
+// permissions can change while logged in (a chair hands off the role), so check the server copy
+async function recheckUser(role) {
+  let fresh;
+  try {
+    fresh = await refreshUser();
+  } catch (err) {
+    return;
+  }
+  if (!fresh) {
+    return;
+  }
+  if (blockedPage(fresh) || !allowed(fresh, role)) {
+    window.location.href = homeFor(fresh);
+  }
 }
 
 // builds an svg icon from the ICONS table, the markup is our own so innerHTML is safe here
@@ -85,6 +192,18 @@ function initials(name) {
   return text.toUpperCase();
 }
 
+function navLink(key, page) {
+  const link = LINKS[key];
+  const a = el("a", { href: link.href, class: "nav-link", title: link.text });
+  a.appendChild(icon(link.icon));
+  a.appendChild(el("span", {}, link.text));
+  if (link.pages.includes(page)) {
+    a.classList.add("active");
+    a.setAttribute("aria-current", "page");
+  }
+  return a;
+}
+
 // the sidebar on desktop, a top bar on phones
 function renderHeader(user) {
   document.body.classList.add("app");
@@ -94,37 +213,102 @@ function renderHeader(user) {
 
   const brand = el("a", { class: "brand", href: homeFor(user) });
   brand.appendChild(el("span", { class: "brand-mark" }, "GS"));
-  brand.appendChild(el("span", { class: "brand-name" }, "Greek Scholar"));
+  const brandText = el("span", { class: "brand-text" });
+  brandText.appendChild(el("span", { class: "brand-name" }, "Greek Scholar"));
+  // members and chairs see their house under the logo
+  if (user.house_name) {
+    brandText.appendChild(el("span", { class: "brand-house" }, user.house_name));
+  }
+  brand.appendChild(brandText);
   header.appendChild(brand);
 
   const nav = el("nav", { class: "side-nav" });
   const page = window.location.pathname.split("/").pop();
-  NAV[user.role].forEach((link) => {
-    const a = el("a", { href: link.href, class: "nav-link", title: link.text });
-    a.appendChild(icon(link.icon));
-    a.appendChild(el("span", {}, link.text));
-    if (link.pages.includes(page)) {
-      a.classList.add("active");
-      a.setAttribute("aria-current", "page");
+  // someone waiting for approval or with a temporary password has nowhere else to go yet
+  let groups = navGroups(user);
+  if (blockedPage(user)) {
+    groups = [];
+  }
+  groups.forEach((group) => {
+    if (group.label) {
+      nav.appendChild(el("div", { class: "nav-group" }, group.label));
     }
-    nav.appendChild(a);
+    group.links.forEach((key) => nav.appendChild(navLink(key, page)));
   });
+  if (user.role === "admin" && adminHouse() && groups.length > 0) {
+    const back = el("a", { href: "admin.html", class: "nav-link", title: "Back to admin" });
+    back.appendChild(icon("back"));
+    back.appendChild(el("span", {}, "Back to admin"));
+    back.addEventListener("click", () => setAdminHouse(null));
+    nav.appendChild(back);
+  }
   header.appendChild(nav);
+  // on phones the links scroll sideways, so keep the current page's link in view
+  const current = nav.querySelector(".nav-link.active");
+  if (current && nav.scrollWidth > nav.clientWidth) {
+    nav.scrollLeft = current.offsetLeft - nav.offsetLeft - 12;
+  }
 
   const who = el("div", { class: "side-user" });
   who.appendChild(el("span", { class: "avatar" }, initials(user.name)));
   const text = el("div", { class: "side-user-text" });
   text.appendChild(el("div", { class: "side-user-name" }, user.name));
-  text.appendChild(el("div", { class: "side-user-role" }, ROLE_LABELS[user.role]));
+  text.appendChild(el("div", { class: "side-user-role" }, roleLabel(user)));
   who.appendChild(text);
+  const key = el("a", { class: "icon-btn", href: "change-password.html", title: "Change password", "aria-label": "Change password" });
+  key.appendChild(icon("key"));
+  key.hidden = isViewing();
+  who.appendChild(key);
   const out = el("button", { class: "icon-btn", type: "button", title: "Log out", "aria-label": "Log out" });
   out.appendChild(icon("logout"));
   out.addEventListener("click", () => {
+    // while viewing as someone, this goes back to the admin instead
+    if (isViewing()) {
+      exitViewAs();
+      return;
+    }
     logout();
     window.location.href = "index.html";
   });
   who.appendChild(out);
   header.appendChild(who);
+
+  if (isViewing()) {
+    showViewingBanner(user);
+  }
+}
+
+// the admin is looking through someone else's eyes, so say so and grey out every save button
+// the server refuses the writes anyway, this just makes it clear
+function showViewingBanner(user) {
+  document.body.classList.add("viewing");
+  let banner = document.getElementById("viewing-banner");
+  if (!banner) {
+    banner = el("div", { class: "viewing-banner", id: "viewing-banner", role: "status" });
+    document.body.prepend(banner);
+  }
+  banner.innerHTML = "";
+  banner.appendChild(el("span", {}, "Viewing as " + user.name + " (read only)"));
+  banner.appendChild(document.createTextNode(" · "));
+  const exit = el("button", { type: "button", class: "link" }, "Exit");
+  exit.addEventListener("click", exitViewAs);
+  banner.appendChild(exit);
+
+  disableWrites();
+  // pages add buttons and dialogs after loading, catch those too
+  if (!window.viewingObserver) {
+    window.viewingObserver = new MutationObserver(disableWrites);
+    window.viewingObserver.observe(document.body, { childList: true, subtree: true });
+  }
+}
+
+function disableWrites() {
+  document.querySelectorAll("button[type=submit], [data-write], input[type=file]").forEach((item) => {
+    if (!item.disabled) {
+      item.disabled = true;
+      item.title = "Read-only view";
+    }
+  });
 }
 
 // small dom builder
@@ -264,6 +448,81 @@ function formDialog(title, fields, confirmText, danger, help) {
   });
 }
 
+// shows a temporary password once, with a copy button, it is never shown again
+function tempPasswordDialog(title, password, help) {
+  const dialog = el("dialog", { class: "dialog" });
+  dialog.appendChild(el("h3", {}, title));
+  if (help) {
+    dialog.appendChild(el("p", { class: "muted" }, help));
+  }
+  const box = el("div", { class: "secret-box" });
+  box.appendChild(el("code", { class: "secret" }, password));
+  const copy = el("button", { type: "button", class: "secondary small" }, "Copy");
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(password);
+      copy.textContent = "Copied";
+    } catch (err) {
+      copy.textContent = "Select and copy it";
+    }
+  });
+  box.appendChild(copy);
+  dialog.appendChild(box);
+  dialog.appendChild(el("p", { class: "muted" }, "This is the only time it's shown."));
+  const row = el("div", { class: "row" });
+  const done = el("button", { type: "button" }, "Done");
+  done.addEventListener("click", () => dialog.close());
+  row.appendChild(done);
+  dialog.appendChild(row);
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve();
+    });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  });
+}
+
+const USER_STATUS = {
+  active: ["Active", "status-on_time"],
+  pending: ["Pending", "status-late"],
+  inactive: ["Inactive", "status-not_member"],
+};
+
+function userStatusBadge(status) {
+  let info = USER_STATUS[status];
+  if (!info) {
+    info = [status, "status-not_member"];
+  }
+  return el("span", { class: "badge " + info[1] }, info[0]);
+}
+
+function formatWhen(iso) {
+  if (!iso) {
+    return "Never";
+  }
+  return new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+const WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+// "every Sunday at 11:59 PM" from a term's due day and time
+function dueText(term) {
+  const parts = term.due_time.split(":");
+  let hour = Number(parts[0]);
+  const minute = parts[1];
+  let half = "AM";
+  if (hour >= 12) {
+    half = "PM";
+  }
+  hour = hour % 12;
+  if (hour === 0) {
+    hour = 12;
+  }
+  return "every " + WEEKDAY_NAMES[term.due_weekday] + " at " + hour + ":" + minute + " " + half;
+}
+
 function formatDue(iso) {
   return new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
@@ -337,12 +596,19 @@ function weekLabel(week) {
 // pledge classes for sign-up, newest first: next season, this season, then back about 4 years
 // january to may is spring, june to december is fall
 function pledgeClassOptions(today) {
-  const fall = today.getMonth() >= 5 ? 1 : 0;
+  let fall = 0;
+  if (today.getMonth() >= 5) {
+    fall = 1;
+  }
   const next = today.getFullYear() * 2 + fall + 1;
   const options = [];
   for (let i = next; i > next - 9; i--) {
     const year = Math.floor(i / 2);
-    options.push((i % 2 === 1 ? "Fall " : "Spring ") + year);
+    let season = "Spring ";
+    if (i % 2 === 1) {
+      season = "Fall ";
+    }
+    options.push(season + year);
   }
   return options;
 }

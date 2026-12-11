@@ -1,4 +1,5 @@
 import os
+import secrets
 from pathlib import Path
 
 from sqlalchemy import event, inspect
@@ -29,37 +30,66 @@ def check_schema():
         if missing:
             raise RuntimeError(
                 f"grades.db is from an older version (table {table.name} is missing {', '.join(missing)}). "
-                "Delete backend/grades.db and run python seed.py again."
+                "Stop the backend, delete backend/grades.db, then run python seed.py --sample for test data "
+                "or python create_admin.py for real use."
             )
+    # the one-house version had a house settings table, that now lives on each house
+    if existing.has_table("housesettings"):
+        raise RuntimeError(
+            "grades.db is from the one-house version. Stop the backend, delete backend/grades.db, "
+            "then run python seed.py --sample for test data or python create_admin.py for real use."
+        )
 
 
 def create_db():
     check_schema()
     SQLModel.metadata.create_all(engine)
-    ensure_defaults()
 
 
-def ensure_defaults():
-    # imported here so models and helpers can import this file
+# join codes skip 0, O, 1, I and L so they're easy to read out loud
+JOIN_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+JOIN_LENGTH = 8
+
+
+def normalize_join_code(code: str) -> str:
+    # matched without case, dashes or spaces
+    return code.replace("-", "").replace(" ", "").strip().upper()
+
+
+def format_join_code(code: str) -> str:
+    return code[:4] + "-" + code[4:]
+
+
+def new_join_code(session: Session) -> str:
+    from models import House
+
+    while True:
+        code = "".join(secrets.choice(JOIN_ALPHABET) for _ in range(JOIN_LENGTH))
+        if session.exec(select(House).where(House.join_code == code)).first() is None:
+            return code
+
+
+def create_house_defaults(session: Session, house):
+    # every new house gets the default grade scale and flag rules, saved with the house
     from grading import DEFAULT_SCALE
-    from models import FlagRule, GradeScale, HouseSettings
+    from models import FlagRule, GradeScale
     from tracking import DEFAULT_FLAG_RULES
 
-    with Session(engine) as session:
-        if session.exec(select(HouseSettings)).first() is None:
-            session.add(HouseSettings(grade_entry="percent"))
+    for letter, min_percent, points in DEFAULT_SCALE:
+        session.add(GradeScale(house_id=house.id, letter=letter, min_percent=min_percent, points=points))
+    for kind, threshold, enabled in DEFAULT_FLAG_RULES:
+        session.add(FlagRule(house_id=house.id, kind=kind, threshold=threshold, enabled=enabled))
 
-        if session.exec(select(GradeScale)).first() is None:
-            for letter, min_percent, points in DEFAULT_SCALE:
-                session.add(GradeScale(letter=letter, min_percent=min_percent, points=points))
 
-        # add any flag kinds that are missing, keep the chair's edits on the rest
-        existing = {r.kind for r in session.exec(select(FlagRule)).all()}
-        for kind, threshold, enabled in DEFAULT_FLAG_RULES:
-            if kind not in existing:
-                session.add(FlagRule(kind=kind, threshold=threshold, enabled=enabled))
+def create_house(session: Session, name: str, school: str = ""):
+    # the house, its join code and its defaults, the caller commits
+    from models import House
 
-        session.commit()
+    house = House(name=name, school=school, join_code=new_join_code(session))
+    session.add(house)
+    session.flush()
+    create_house_defaults(session, house)
+    return house
 
 
 def get_session():

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Waiting for approval</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="header"></header>
+
+  <main class="narrow">
+    <div class="card">
+      <h2>Waiting for your chair to approve you</h2>
+      <p>You'll be able to log in and add your classes once they do.</p>
+      <p class="muted">Your name wasn't on your house's roster, so your scholarship chair has to approve you first. If it's taking a while, let them know you signed up.</p>
+      <button type="button" class="secondary" id="check">Check again</button>
+      <div class="message" id="message"></div>
+    </div>
+  </main>
+
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+  <script>
+    const user = requireLogin();
+
+    async function check(showResult) {
+      let fresh;
+      try {
+        fresh = await refreshUser();
+      } catch (err) {
+        showMessage("message", err.message, "error");
+        return;
+      }
+      if (fresh && fresh.status !== "pending") {
+        // approved, so they set up their classes first
+        let next = homeFor(fresh);
+        if (next === "submit.html") {
+          next = "classes.html?welcome=1";
+        }
+        window.location.href = next;
+        return;
+      }
+      if (showResult) {
+        showMessage("message", "Not yet. Check back later.", "");
+      }
+    }
+
+    document.getElementById("check").addEventListener("click", () => check(true));
+
+    if (user) {
+      check(false);
+    }
+  </script>
+</body>
+</html>

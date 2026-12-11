@@ -38,9 +38,9 @@ FLAG_KINDS = [kind for kind, _, _ in DEFAULT_FLAG_RULES]
 CLASS_FLAG_KINDS = {"class_below", "class_drop"}
 
 
-def current_term(session: Session) -> Optional[Term]:
-    # the newest term that has started, so setting up next term early does not hide this one
-    terms = session.exec(select(Term).order_by(Term.start_date.desc())).all()
+def current_term(session: Session, house_id: int) -> Optional[Term]:
+    # the house's newest term that has started, so setting up next term early does not hide this one
+    terms = session.exec(select(Term).where(Term.house_id == house_id).order_by(Term.start_date.desc())).all()
     for term in terms:
         if term.start_date <= house_today():
             return term
@@ -73,13 +73,52 @@ def started_weeks(session: Session, term: Term) -> list[Week]:
     return [w for w in term_weeks(session, term) if w.start_date <= today]
 
 
+def member_since(user: User) -> datetime:
+    # a sign-up approved days later isn't blamed for weeks while they waited
+    if user.approved_at is not None and user.approved_at > user.created_at:
+        return user.approved_at
+    return user.created_at
+
+
+def load_rules(session: Session, house_id: int) -> list[FlagRule]:
+    return list(session.exec(select(FlagRule).where(FlagRule.house_id == house_id)).all())
+
+
+def house_members(
+    session: Session,
+    house_id: int,
+    pledge_class: Optional[str] = None,
+    include_inactive: bool = False,
+) -> list[User]:
+    # members of one house, the chair included, never pending sign-ups
+    query = select(User).where(User.house_id == house_id, User.role == "member")
+    if include_inactive:
+        query = query.where(User.status.in_(["active", "inactive"]))
+    else:
+        query = query.where(User.status == "active")
+    if pledge_class:
+        query = query.where(User.pledge_class == pledge_class)
+    return list(session.exec(query).all())
+
+
+def week_in_house(session: Session, week_id: int, house_id: int) -> Optional[Week]:
+    # the week, but only if its term belongs to this house
+    week = session.get(Week, week_id)
+    if week is None:
+        return None
+    term = session.get(Term, week.term_id)
+    if term is None or term.house_id != house_id:
+        return None
+    return week
+
+
 def week_status(week: Week, submission: Optional[Submission], user: User, now: datetime) -> str:
     if submission is not None:
         if submission.submitted_at <= week.due_at:
             return "on_time"
         return "late"
     # weeks that were due before they joined do not count against them
-    if week.due_at < user.created_at:
+    if week.due_at < member_since(user):
         return "not_member"
     if now > week.due_at:
         return "missing"

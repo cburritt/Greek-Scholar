@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from sqlmodel import Session, select
 
 from audit import fmt_percent, log
-from auth import require_member
+from auth import require_house_member
 from clock import house_now, house_today
 from database import get_session
 from grading import load_scale
@@ -19,8 +19,8 @@ from models import (
     Submission,
     SubmissionIn,
     User,
-    UserOut,
     Week,
+    user_out,
 )
 from screenshots import MAX_BYTES, ImageError, clean_image, delete_file, save_file
 from tracking import current_term, started_weeks, user_history
@@ -28,8 +28,8 @@ from tracking import current_term, started_weeks, user_history
 router = APIRouter(tags=["member"])
 
 
-def require_term(session: Session):
-    term = current_term(session)
+def require_term(session: Session, user: User):
+    term = current_term(session, user.house_id)
     if term is None:
         raise HTTPException(status_code=400, detail="The chair has not set up a term yet")
     return term
@@ -38,8 +38,8 @@ def require_term(session: Session):
 # classes
 
 @router.get("/courses", response_model=list[Course])
-def list_courses(include_dropped: bool = False, user: User = Depends(require_member), session: Session = Depends(get_session)):
-    term = require_term(session)
+def list_courses(include_dropped: bool = False, user: User = Depends(require_house_member), session: Session = Depends(get_session)):
+    term = require_term(session, user)
     query = select(Course).where(Course.user_id == user.id, Course.term_id == term.id)
     if not include_dropped:
         query = query.where(Course.dropped_at.is_(None))
@@ -47,8 +47,8 @@ def list_courses(include_dropped: bool = False, user: User = Depends(require_mem
 
 
 @router.post("/courses", response_model=Course)
-def add_course(data: CourseIn, user: User = Depends(require_member), session: Session = Depends(get_session)):
-    term = require_term(session)
+def add_course(data: CourseIn, user: User = Depends(require_house_member), session: Session = Depends(get_session)):
+    term = require_term(session, user)
     code = data.code.strip().upper()
     if not code:
         raise HTTPException(status_code=400, detail="Class code can't be blank")
@@ -72,7 +72,7 @@ def add_course(data: CourseIn, user: User = Depends(require_member), session: Se
 
 
 @router.delete("/courses/{course_id}")
-def drop_course(course_id: int, user: User = Depends(require_member), session: Session = Depends(get_session)):
+def drop_course(course_id: int, user: User = Depends(require_house_member), session: Session = Depends(get_session)):
     course = session.get(Course, course_id)
     if course is None or course.user_id != user.id:
         raise HTTPException(status_code=404, detail="Class not found")
@@ -95,8 +95,8 @@ def classes_for_week(session: Session, user: User, term_id: int, week: Week) -> 
 
 
 @router.get("/weeks/{week_id}/courses", response_model=list[Course])
-def week_courses(week_id: int, user: User = Depends(require_member), session: Session = Depends(get_session)):
-    term = require_term(session)
+def week_courses(week_id: int, user: User = Depends(require_house_member), session: Session = Depends(get_session)):
+    term = require_term(session, user)
     week = session.get(Week, week_id)
     if week is None or week.term_id != term.id:
         raise HTTPException(status_code=404, detail="Week not found")
@@ -118,12 +118,12 @@ def submit_week(
     week_id: int = Form(...),
     grades: str = Form(...),
     screenshot: UploadFile = File(...),
-    user: User = Depends(require_member),
+    user: User = Depends(require_house_member),
     session: Session = Depends(get_session),
 ):
     # grades and a canvas screenshot always come together, both are saved or neither is
     data = parse_submission(week_id, grades)
-    term = require_term(session)
+    term = require_term(session, user)
 
     week = session.get(Week, data.week_id)
     if week is None or week.term_id != term.id:
@@ -204,6 +204,7 @@ def save_submission(session, user, week, sub, data, file_name, content_type, siz
                     user.id,
                     "resubmit_grade",
                     user.id,
+                    house_id=user.house_id,
                     week_id=week.id,
                     course_id=course_id,
                     old_value=fmt_percent(before),
@@ -231,10 +232,10 @@ def save_submission(session, user, week, sub, data, file_name, content_type, siz
 
 
 @router.get("/submissions/me", response_model=HistoryOut)
-def my_history(user: User = Depends(require_member), session: Session = Depends(get_session)):
-    term = require_term(session)
+def my_history(user: User = Depends(require_house_member), session: Session = Depends(get_session)):
+    term = require_term(session, user)
     weeks = started_weeks(session, term)
     courses = session.exec(select(Course).where(Course.user_id == user.id, Course.term_id == term.id)).all()
     # members see their own grades but not the chair's flags
-    history = user_history(session, user, weeks, load_scale(session))
-    return HistoryOut(user=UserOut.model_validate(user), courses=courses, weeks=history)
+    history = user_history(session, user, weeks, load_scale(session, user.house_id))
+    return HistoryOut(user=user_out(user), courses=courses, weeks=history)

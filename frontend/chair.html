@@ -15,6 +15,27 @@
       No term is set up yet. Go to <a href="settings.html">Settings</a> to create one.
     </div>
 
+    <div class="card" id="pending-card" hidden>
+      <h2>Waiting for approval</h2>
+      <p class="muted">These people signed up with your join code but didn't match anyone on your roster.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Name</th><th>Email</th><th>Pledge class</th><th>Signed up</th><th></th></tr></thead>
+          <tbody id="pending-rows"></tbody>
+        </table>
+      </div>
+      <div class="message" id="pending-message"></div>
+    </div>
+
+    <div class="card" id="joined-card" hidden>
+      <div class="title-row">
+        <h2 id="joined-text"></h2>
+        <a href="roster.html">Go to roster</a>
+      </div>
+      <button type="button" class="link" id="show-who">Show who</button>
+      <div id="not-started" hidden></div>
+    </div>
+
     <div class="card">
       <h2>House trend <span class="muted" id="term-name"></span></h2>
       <div class="stats" id="week-stats"></div>
@@ -78,7 +99,119 @@
     const weekNumbers = {};
     let classBelow = null;
 
+    // sign-ups waiting for approval, and how much of the roster has joined
+
+    let unmatched = [];
+
+    async function loadJoining() {
+      const [pending, roster] = await Promise.all([getPending(), getRoster()]);
+      unmatched = roster.entries.filter((e) => e.status === "not_started");
+      renderPending(pending);
+      renderJoined(roster);
+    }
+
+    function renderPending(pending) {
+      document.getElementById("pending-card").hidden = pending.length === 0;
+      const tbody = document.getElementById("pending-rows");
+      tbody.innerHTML = "";
+      pending.forEach((p) => {
+        const tr = el("tr");
+        const name = el("td", { class: "nowrap" });
+        name.appendChild(el("strong", {}, p.name));
+        tr.appendChild(name);
+        tr.appendChild(el("td", {}, p.email));
+        tr.appendChild(el("td", {}, p.pledge_class));
+        tr.appendChild(el("td", { class: "nowrap" }, formatDate(p.created_at)));
+        const actions = el("td", { class: "nowrap", style: "text-align: right;" });
+        const approve = el("button", { type: "button", class: "small", "data-write": "" }, "Approve");
+        approve.addEventListener("click", () => onApprove(p));
+        const reject = el("button", { type: "button", class: "secondary danger small", "data-write": "" }, "Reject");
+        reject.addEventListener("click", () => onReject(p));
+        actions.appendChild(approve);
+        actions.appendChild(document.createTextNode(" "));
+        actions.appendChild(reject);
+        tr.appendChild(actions);
+        tbody.appendChild(tr);
+      });
+    }
+
+    // shown while the roster isn't fully joined
+    function renderJoined(roster) {
+      const total = roster.entries.length;
+      const show = total > 0 && (roster.not_started > 0 || roster.pending > 0);
+      document.getElementById("joined-card").hidden = !show;
+      if (!show) {
+        return;
+      }
+      document.getElementById("joined-text").textContent =
+        roster.joined + " of " + total + " joined · " + roster.pending + " pending · " + roster.not_started + " not started";
+      const box = document.getElementById("not-started");
+      box.innerHTML = "";
+      unmatched.forEach((e) => box.appendChild(el("span", { class: "pill" }, e.name)));
+      document.getElementById("show-who").hidden = unmatched.length === 0;
+    }
+
+    document.getElementById("show-who").addEventListener("click", (e) => {
+      const box = document.getElementById("not-started");
+      box.hidden = !box.hidden;
+      let text = "Show who";
+      if (!box.hidden) {
+        text = "Hide";
+      }
+      e.target.textContent = text;
+    });
+
+    async function onApprove(person) {
+      const options = [{ value: "", text: "Not on the roster" }];
+      unmatched.forEach((e) => {
+        let text = e.name;
+        if (e.email) {
+          text += " (" + e.email + ")";
+        }
+        options.push({ value: e.id, text });
+      });
+      const values = await formDialog(
+        "Approve " + person.name,
+        [{ name: "entry", label: "Which roster entry are they?", type: "select", options }],
+        "Approve",
+        false,
+        "They'll be able to log in and add their classes. Weeks that were due before today won't count against them."
+      );
+      if (!values) {
+        return;
+      }
+      let entryId = null;
+      if (values.entry) {
+        entryId = Number(values.entry);
+      }
+      try {
+        await approvePending(person.id, entryId);
+        showMessage("pending-message", person.name + " is approved.", "success");
+        await loadJoining();
+        // the members table only exists once there is a term
+        if (document.getElementById("f-week").options.length > 0) {
+          render();
+        }
+      } catch (err) {
+        showMessage("pending-message", err.message, "error");
+      }
+    }
+
+    async function onReject(person) {
+      if (!confirm("Reject " + person.name + "? Their account is deleted.")) {
+        return;
+      }
+      try {
+        await rejectPending(person.id);
+        showMessage("pending-message", person.name + " was rejected.", "success");
+        await loadJoining();
+      } catch (err) {
+        showMessage("pending-message", err.message, "error");
+      }
+    }
+
     async function setup() {
+      loadJoining().catch((err) => showMessage("pending-message", err.message, "error"));
       const term = await getCurrentTerm();
       if (!term) {
         document.getElementById("no-term").hidden = false;
@@ -98,7 +231,8 @@
       const weekSelect = document.getElementById("f-week");
       weeks.forEach((w) => {
         weekNumbers[w.id] = w.number;
-        weekSelect.appendChild(el("option", { value: w.id }, weekLabel(w)));
+        // the chair's own status for the week doesn't belong in the house view
+        weekSelect.appendChild(el("option", { value: w.id }, weekLabel({ number: w.number, due_at: w.due_at, status: null })));
       });
       // start on the newest week that is already due
       const due = weeks.find((w) => new Date(w.due_at) < new Date());

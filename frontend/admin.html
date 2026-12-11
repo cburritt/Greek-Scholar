@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Houses</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="header"></header>
+
+  <main>
+    <div class="card">
+      <div class="title-row">
+        <h2>Houses</h2>
+        <button type="button" id="new-house" data-write>New house</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>House</th>
+              <th>Chair</th>
+              <th>Members</th>
+              <th>Pending</th>
+              <th>Join code</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p class="muted">Click a house to manage it or open its chair dashboard.</p>
+      <div class="message" id="message"></div>
+    </div>
+  </main>
+
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+  <script>
+    // coming back to the houses list ends any "open chair dashboard"
+    setAdminHouse(null);
+    const user = requireRole("admin");
+
+    async function load() {
+      const houses = await getAdminHouses();
+      const tbody = document.getElementById("rows");
+      tbody.innerHTML = "";
+      if (houses.length === 0) {
+        const tr = el("tr", { class: "empty-row" });
+        tr.appendChild(el("td", { colspan: "6" }, "No houses yet. Click New house to add the first one."));
+        tbody.appendChild(tr);
+        return;
+      }
+      houses.forEach((h) => {
+        const tr = el("tr", { class: "clickable" });
+        if (!h.active) {
+          tr.classList.add("inactive");
+        }
+        tr.addEventListener("click", () => {
+          window.location.href = "admin-house.html?id=" + h.id;
+        });
+
+        const name = el("td");
+        name.appendChild(el("strong", {}, h.name));
+        name.appendChild(el("div", { class: "muted" }, h.school));
+        tr.appendChild(name);
+
+        let chair = h.chair_name;
+        if (!chair) {
+          chair = "No chair";
+        }
+        tr.appendChild(el("td", {}, chair));
+        tr.appendChild(el("td", {}, h.member_count));
+
+        const pending = el("td", {}, h.pending_count);
+        if (h.pending_count > 0) {
+          pending.classList.add("nowrap");
+        }
+        tr.appendChild(pending);
+
+        const code = el("td", { class: "nowrap" }, h.join_code);
+        if (!h.join_enabled) {
+          code.appendChild(el("span", { class: "muted" }, " (off)"));
+        }
+        tr.appendChild(code);
+
+        const status = el("td");
+        if (h.active) {
+          status.appendChild(el("span", { class: "badge status-on_time" }, "Active"));
+        } else {
+          status.appendChild(el("span", { class: "badge status-not_member" }, "Deactivated"));
+        }
+        tr.appendChild(status);
+        tbody.appendChild(tr);
+      });
+    }
+
+    document.getElementById("new-house").addEventListener("click", async () => {
+      const values = await formDialog(
+        "New house",
+        [
+          { name: "name", label: "House name", required: true },
+          { name: "school", label: "School" },
+          { name: "chair_name", label: "Chair's name", required: true },
+          { name: "chair_email", label: "Chair's email", type: "email", required: true },
+        ],
+        "Create house",
+        false,
+        "Creates the house, its join code and default settings, and the chair's account with a temporary password."
+      );
+      if (!values) {
+        return;
+      }
+      try {
+        const created = await createHouse(values);
+        await load();
+        await tempPasswordDialog(
+          "Temporary password for " + created.chair.name,
+          created.temp_password,
+          "Send this to the chair. They'll pick their own password when they log in."
+        );
+      } catch (err) {
+        showMessage("message", err.message, "error");
+      }
+    });
+
+    if (user) {
+      load().catch((err) => showMessage("message", err.message, "error"));
+    }
+  </script>
+</body>
+</html>

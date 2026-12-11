@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>House</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="header"></header>
+
+  <main>
+    <a href="admin.html" class="back-link">← Back to houses</a>
+
+    <div class="banner" id="inactive-banner" hidden>
+      This house is deactivated. Nobody in it can log in, and all its data is kept. Reactivate it to let them back in.
+    </div>
+
+    <div class="card">
+      <div class="title-row">
+        <div>
+          <h2 id="house-name"></h2>
+          <p class="muted" id="house-school"></p>
+          <p id="house-status"></p>
+        </div>
+        <div class="row">
+          <button type="button" id="open-dashboard">Open chair dashboard</button>
+          <button type="button" class="secondary small" id="edit-btn" data-write>Edit</button>
+          <button type="button" class="secondary small" id="active-btn" data-write></button>
+          <button type="button" class="secondary danger small" id="delete-btn" data-write>Delete</button>
+        </div>
+      </div>
+      <div class="message" id="house-message"></div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <h3>Join code</h3>
+        <p class="join-code" id="join-code"></p>
+        <label class="check"><input type="checkbox" id="join-enabled" data-write> New members can join with this code</label>
+        <p><button type="button" class="secondary small" id="new-code" data-write>New code</button></p>
+        <p class="muted">A new code stops the old one from working.</p>
+        <div class="message" id="code-message"></div>
+      </div>
+
+      <div class="card">
+        <h3>Chair</h3>
+        <p id="chair-name"></p>
+        <label>Change chair <select id="chair-pick"></select></label>
+        <button type="button" class="secondary small" id="chair-btn" data-write>Make chair</button>
+        <p class="muted">The old chair goes back to being a regular member.</p>
+        <div class="message" id="chair-message"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Members</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Email</th>
+              <th>Pledge class</th>
+              <th>Status</th>
+              <th>Last login</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div class="message" id="message"></div>
+    </div>
+  </main>
+
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+  <script>
+    setAdminHouse(null);
+    const user = requireRole("admin");
+    // only a plain number is allowed, so a crafted link can't point the api calls somewhere else
+    let houseId = new URLSearchParams(window.location.search).get("id");
+    if (!/^[0-9]+$/.test(houseId || "")) {
+      houseId = null;
+    }
+    let house = null;
+
+    async function act(messageId, fn, text) {
+      try {
+        await fn();
+        await load();
+        showMessage(messageId, text, "success");
+      } catch (err) {
+        showMessage(messageId, err.message, "error");
+      }
+    }
+
+    async function load() {
+      const detail = await getAdminHouse(houseId);
+      house = detail.house;
+      document.title = house.name;
+      document.getElementById("house-name").textContent = house.name;
+      document.getElementById("house-school").textContent = house.school;
+      const status = document.getElementById("house-status");
+      status.innerHTML = "";
+      if (house.active) {
+        status.appendChild(el("span", { class: "badge status-on_time" }, "Active"));
+      } else {
+        status.appendChild(el("span", { class: "badge status-not_member" }, "Deactivated"));
+      }
+      document.getElementById("inactive-banner").hidden = house.active;
+      let activeText = "Deactivate";
+      if (!house.active) {
+        activeText = "Reactivate";
+      }
+      document.getElementById("active-btn").textContent = activeText;
+
+      document.getElementById("join-code").textContent = house.join_code;
+      document.getElementById("join-enabled").checked = house.join_enabled;
+
+      let chairText = "No chair right now.";
+      if (house.chair_name) {
+        chairText = house.chair_name + " is the chair.";
+      }
+      document.getElementById("chair-name").textContent = chairText;
+      const pick = document.getElementById("chair-pick");
+      pick.innerHTML = "";
+      const choices = detail.members.filter((m) => m.status === "active" && !m.is_chair);
+      choices.forEach((m) => pick.appendChild(el("option", { value: m.id }, m.name)));
+      document.getElementById("chair-btn").disabled = choices.length === 0;
+      pick.disabled = choices.length === 0;
+
+      renderMembers(detail.members);
+    }
+
+    function renderMembers(members) {
+      const tbody = document.getElementById("rows");
+      tbody.innerHTML = "";
+      if (members.length === 0) {
+        const tr = el("tr", { class: "empty-row" });
+        tr.appendChild(el("td", { colspan: "6" }, "Nobody has joined yet."));
+        tbody.appendChild(tr);
+        return;
+      }
+      members.forEach((m) => {
+        const tr = el("tr");
+        if (m.status === "inactive") {
+          tr.classList.add("inactive");
+        }
+        const name = el("td", { class: "nowrap" });
+        name.appendChild(el("strong", {}, m.name));
+        if (m.is_chair) {
+          name.appendChild(el("span", { class: "pill" }, "Chair"));
+        }
+        tr.appendChild(name);
+        tr.appendChild(el("td", {}, m.email));
+        tr.appendChild(el("td", {}, m.pledge_class));
+        const status = el("td");
+        status.appendChild(userStatusBadge(m.status));
+        tr.appendChild(status);
+        tr.appendChild(el("td", { class: "nowrap" }, formatWhen(m.last_login_at)));
+        const actions = el("td", { class: "nowrap" });
+        // see the app the way they do, nothing can be changed while viewing
+        if (m.status !== "inactive") {
+          const view = el("button", { type: "button", class: "secondary tiny" }, "View as");
+          view.addEventListener("click", () => {
+            startViewAs(m.id).catch((err) => showMessage("message", err.message, "error"));
+          });
+          actions.appendChild(view);
+        }
+        actions.appendChild(el("a", { href: "admin-user.html?id=" + m.id }, "Edit"));
+        tr.appendChild(actions);
+        tbody.appendChild(tr);
+      });
+    }
+
+    document.getElementById("open-dashboard").addEventListener("click", () => {
+      // every request from the chair pages now carries this house's id
+      setAdminHouse({ id: house.id, name: house.name });
+      window.location.href = "chair.html";
+    });
+
+    document.getElementById("edit-btn").addEventListener("click", async () => {
+      const values = await formDialog(
+        "Edit " + house.name,
+        [
+          { name: "name", label: "House name", value: house.name, required: true },
+          { name: "school", label: "School", value: house.school },
+        ],
+        "Save"
+      );
+      if (values) {
+        act("house-message", () => editHouse(houseId, values), "Saved.");
+      }
+    });
+
+    document.getElementById("active-btn").addEventListener("click", () => {
+      if (house.active) {
+        if (confirm("Deactivate " + house.name + "? Nobody in it will be able to log in. All its data is kept.")) {
+          act("house-message", () => deactivateHouse(houseId), "House deactivated.");
+        }
+      } else {
+        act("house-message", () => reactivateHouse(houseId), "House reactivated.");
+      }
+    });
+
+    document.getElementById("delete-btn").addEventListener("click", async () => {
+      const values = await formDialog(
+        "Permanently delete " + house.name,
+        [{ name: "confirm", label: "Type the house name to confirm", required: true }],
+        "Delete forever",
+        true,
+        "This erases every account, class, grade, screenshot, note and log entry in this house. It can't be undone. To just lock the house, use Deactivate instead."
+      );
+      if (!values) {
+        return;
+      }
+      try {
+        await deleteHouse(houseId, values.confirm);
+        window.location.href = "admin.html";
+      } catch (err) {
+        showMessage("house-message", err.message, "error");
+      }
+    });
+
+    document.getElementById("join-enabled").addEventListener("change", (e) => {
+      let text = "Joining is off. The code doesn't work right now.";
+      if (e.target.checked) {
+        text = "Joining is on.";
+      }
+      act("code-message", () => editHouse(houseId, { join_enabled: e.target.checked }), text);
+    });
+
+    document.getElementById("new-code").addEventListener("click", () => {
+      if (confirm("Make a new join code? The old one stops working.")) {
+        act("code-message", () => newHouseJoinCode(houseId), "New code made.");
+      }
+    });
+
+    document.getElementById("chair-btn").addEventListener("click", () => {
+      const pick = document.getElementById("chair-pick");
+      const name = pick.options[pick.selectedIndex].textContent;
+      let text = "Make " + name + " the chair?";
+      if (house.chair_name) {
+        text = "Make " + name + " the chair? " + house.chair_name + " goes back to being a regular member.";
+      }
+      if (confirm(text)) {
+        act("chair-message", () => setHouseChair(houseId, Number(pick.value)), name + " is now the chair.");
+      }
+    });
+
+    if (user && houseId === null) {
+      showMessage("message", "No house picked. Go back to the houses list.", "error");
+    } else if (user) {
+      load().catch((err) => showMessage("message", err.message, "error"));
+    }
+  </script>
+</body>
+</html>

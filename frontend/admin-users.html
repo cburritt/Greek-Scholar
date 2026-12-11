@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Users</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="header"></header>
+
+  <main>
+    <div class="card">
+      <h2>Users</h2>
+      <div class="toolbar">
+        <label>Search <input type="search" id="f-q" placeholder="Name or email"></label>
+        <label>House <select id="f-house"><option value="">All houses</option></select></label>
+        <label>Role
+          <select id="f-role">
+            <option value="">All</option>
+            <option value="member">Members</option>
+            <option value="chair">Chairs</option>
+            <option value="admin">Admin</option>
+          </select>
+        </label>
+        <label>Status
+          <select id="f-status">
+            <option value="">All</option>
+            <option value="active">Active</option>
+            <option value="pending">Pending</option>
+            <option value="inactive">Inactive</option>
+          </select>
+        </label>
+      </div>
+      <p class="muted" id="count"></p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Email</th>
+              <th>House</th>
+              <th>Role</th>
+              <th>Status</th>
+              <th>Last login</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div class="message" id="message"></div>
+    </div>
+  </main>
+
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+  <script>
+    setAdminHouse(null);
+    const user = requireRole("admin");
+
+    function roleText(u) {
+      if (u.role === "admin") {
+        return "Site admin";
+      }
+      if (u.is_chair) {
+        return "Chair";
+      }
+      return "Member";
+    }
+
+    async function render() {
+      let users;
+      try {
+        users = await getAdminUsers({
+          q: document.getElementById("f-q").value,
+          house_id: document.getElementById("f-house").value,
+          role: document.getElementById("f-role").value,
+          status: document.getElementById("f-status").value,
+        });
+      } catch (err) {
+        showMessage("message", err.message, "error");
+        return;
+      }
+      const tbody = document.getElementById("rows");
+      tbody.innerHTML = "";
+      users.forEach((u) => {
+        const tr = el("tr", { class: "clickable" });
+        if (u.status === "inactive") {
+          tr.classList.add("inactive");
+        }
+        tr.addEventListener("click", () => {
+          window.location.href = "admin-user.html?id=" + u.id;
+        });
+        const name = el("td", { class: "nowrap" });
+        name.appendChild(el("strong", {}, u.name));
+        tr.appendChild(name);
+        tr.appendChild(el("td", {}, u.email));
+        let houseText = "–";
+        if (u.house_name) {
+          houseText = u.house_name;
+        }
+        tr.appendChild(el("td", {}, houseText));
+        tr.appendChild(el("td", {}, roleText(u)));
+        const status = el("td");
+        status.appendChild(userStatusBadge(u.status));
+        tr.appendChild(status);
+        tr.appendChild(el("td", { class: "nowrap" }, formatWhen(u.last_login_at)));
+        tbody.appendChild(tr);
+      });
+      let label = users.length + " users";
+      if (users.length === 1) {
+        label = "1 user";
+      }
+      document.getElementById("count").textContent = label;
+    }
+
+    async function setup() {
+      const houses = await getAdminHouses();
+      const select = document.getElementById("f-house");
+      houses.forEach((h) => select.appendChild(el("option", { value: h.id }, h.name)));
+      ["f-house", "f-role", "f-status"].forEach((id) => document.getElementById(id).addEventListener("change", render));
+      // wait for a short pause in typing before searching
+      let timer = null;
+      document.getElementById("f-q").addEventListener("input", () => {
+        clearTimeout(timer);
+        timer = setTimeout(render, 250);
+      });
+      await render();
+    }
+
+    if (user) {
+      setup().catch((err) => showMessage("message", err.message, "error"));
+    }
+  </script>
+</body>
+</html>

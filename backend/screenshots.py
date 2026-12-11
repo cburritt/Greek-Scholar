@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from PIL import Image, UnidentifiedImageError
 from sqlmodel import Session
 
-from auth import get_current_user
+from auth import require_user
 from database import get_session
 from models import Screenshot, Submission, User
 
@@ -98,15 +98,24 @@ def delete_file(name: str):
         pass
 
 
+def can_see_screenshot(session: Session, user: User, sub: Submission) -> bool:
+    if user.role == "admin" or sub.user_id == user.id:
+        return True
+    if not user.is_chair:
+        return False
+    owner = session.get(User, sub.user_id)
+    return owner is not None and owner.house_id == user.house_id
+
+
 @router.get("/screenshots/{screenshot_id}")
-def get_screenshot(screenshot_id: int, user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+def get_screenshot(screenshot_id: int, user: User = Depends(require_user), session: Session = Depends(get_session)):
     shot = session.get(Screenshot, screenshot_id)
     sub = None
     if shot is not None:
         sub = session.get(Submission, shot.submission_id)
 
-    # only the member who sent it and the chair, everyone else gets the same not found
-    if sub is None or (user.role != "chair" and sub.user_id != user.id):
+    # only the member who sent it, the chair of their house and the admin, everyone else gets the same not found
+    if sub is None or not can_see_screenshot(session, user, sub):
         raise HTTPException(status_code=404, detail="Screenshot not found")
 
     path = file_path(shot.file_name)

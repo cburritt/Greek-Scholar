@@ -3,6 +3,12 @@
 const API_BASE = "http://localhost:8000";
 const TOKEN_KEY = "gs_token";
 const USER_KEY = "gs_user";
+// the house the admin opened with "open chair dashboard"
+const ADMIN_HOUSE_KEY = "gs_admin_house";
+// while the admin views the app as someone, their own login waits here
+const ADMIN_TOKEN_KEY = "gs_admin_token";
+const ADMIN_USER_KEY = "gs_admin_user";
+const VIEW_RETURN_KEY = "gs_view_return";
 
 // sessionStorage keeps each tab logged in on its own, so logging in somewhere
 // else never changes which account another tab is using
@@ -20,12 +26,102 @@ function errorMessage(body, status) {
   return "Something went wrong (" + status + ")";
 }
 
-async function request(method, path, body) {
+// the admin's chosen house as { id, name }, or null
+function adminHouse() {
+  const raw = sessionStorage.getItem(ADMIN_HOUSE_KEY);
+  if (!raw) {
+    return null;
+  }
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    return null;
+  }
+}
+
+function setAdminHouse(house) {
+  if (house) {
+    sessionStorage.setItem(ADMIN_HOUSE_KEY, JSON.stringify({ id: house.id, name: house.name }));
+  } else {
+    sessionStorage.removeItem(ADMIN_HOUSE_KEY);
+  }
+}
+
+function authHeaders() {
   const headers = {};
   const token = sessionStorage.getItem(TOKEN_KEY);
   if (token) {
     headers["Authorization"] = "Bearer " + token;
   }
+  // the admin works in one house at a time, the server ignores this for everyone else
+  const user = currentUser();
+  const house = adminHouse();
+  if (user && user.role === "admin" && house) {
+    headers["X-House-Id"] = String(house.id);
+  }
+  return headers;
+}
+
+// true while the admin is looking at the app as someone else
+function isViewing() {
+  return sessionStorage.getItem(ADMIN_TOKEN_KEY) !== null;
+}
+
+// swaps in a read-only token for this user and opens their home page
+async function startViewAs(userId) {
+  const data = await request("POST", "/admin/view-as/" + userId);
+  sessionStorage.setItem(ADMIN_TOKEN_KEY, sessionStorage.getItem(TOKEN_KEY));
+  sessionStorage.setItem(ADMIN_USER_KEY, sessionStorage.getItem(USER_KEY));
+  sessionStorage.setItem(VIEW_RETURN_KEY, window.location.pathname.split("/").pop() + window.location.search);
+  saveSession(data);
+  window.location.href = homeFor(data.user);
+}
+
+// throws away the view token and goes back to the admin page it started from
+function exitViewAs() {
+  const token = sessionStorage.getItem(ADMIN_TOKEN_KEY);
+  const user = sessionStorage.getItem(ADMIN_USER_KEY);
+  let back = sessionStorage.getItem(VIEW_RETURN_KEY);
+  sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+  sessionStorage.removeItem(ADMIN_USER_KEY);
+  sessionStorage.removeItem(VIEW_RETURN_KEY);
+  if (token && user) {
+    sessionStorage.setItem(TOKEN_KEY, token);
+    sessionStorage.setItem(USER_KEY, user);
+  } else {
+    logout();
+  }
+  if (!back || !back.startsWith("admin")) {
+    back = "admin.html";
+  }
+  window.location.href = back;
+}
+
+// some 403s mean the user belongs on another page
+async function handleForbidden(data) {
+  if (!data || !data.code) {
+    return;
+  }
+  if (data.code === "must_change_password") {
+    window.location.href = "change-password.html";
+  } else if (data.code === "pending") {
+    window.location.href = "waiting.html";
+  } else if (data.code === "not_chair") {
+    // a former chair, send them home with their new permissions
+    let fresh = null;
+    try {
+      fresh = await refreshUser();
+    } catch (err) {
+      fresh = null;
+    }
+    if (fresh) {
+      window.location.href = homeFor(fresh);
+    }
+  }
+}
+
+async function request(method, path, body) {
+  const headers = authHeaders();
 
   const options = { method, headers };
   // forms and file uploads set their own content type
@@ -55,9 +151,18 @@ async function request(method, path, body) {
   }
 
   // expired or bad token, send them back to log in
-  if (res.status === 401 && path !== "/login") {
-    logout();
-    window.location.href = "index.html";
+  const loginPaths = ["/login", "/login/code", "/change-password"];
+  if (res.status === 401 && !loginPaths.includes(path)) {
+    // a view token only lasts an hour, the admin's own login is still there
+    if (isViewing()) {
+      exitViewAs();
+    } else {
+      logout();
+      window.location.href = "index.html";
+    }
+  }
+  if (res.status === 403) {
+    await handleForbidden(data);
   }
   if (!res.ok) {
     throw new Error(errorMessage(data, res.status));
@@ -71,6 +176,20 @@ function saveSession(data) {
   return data.user;
 }
 
+function saveUser(user) {
+  sessionStorage.setItem(USER_KEY, JSON.stringify(user));
+}
+
+// the server's copy of who is logged in, saved for the next page
+async function refreshUser() {
+  if (!sessionStorage.getItem(TOKEN_KEY)) {
+    return null;
+  }
+  const user = await request("GET", "/me");
+  saveUser(user);
+  return user;
+}
+
 function currentUser() {
   const raw = sessionStorage.getItem(USER_KEY);
   if (!raw || !sessionStorage.getItem(TOKEN_KEY)) {
@@ -82,6 +201,10 @@ function currentUser() {
 function logout() {
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(USER_KEY);
+  sessionStorage.removeItem(ADMIN_HOUSE_KEY);
+  sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+  sessionStorage.removeItem(ADMIN_USER_KEY);
+  sessionStorage.removeItem(VIEW_RETURN_KEY);
 }
 
 function query(params) {
@@ -100,13 +223,30 @@ function query(params) {
 
 // auth
 
+// resolves to { user } when logged in, or { ticket } when a two-step code is still needed
 async function login(email, password) {
   const form = new URLSearchParams({ username: email, password });
-  return saveSession(await request("POST", "/login", form));
+  const data = await request("POST", "/login", form);
+  if (data.needs_code) {
+    return { ticket: data.login_ticket };
+  }
+  return { user: saveSession(data) };
 }
 
-async function register(name, email, password, pledgeClass) {
-  return saveSession(await request("POST", "/register", { name, email, password, pledge_class: pledgeClass }));
+async function loginCode(ticket, code) {
+  return saveSession(await request("POST", "/login/code", { login_ticket: ticket, code }));
+}
+
+async function changePassword(currentPassword, newPassword) {
+  const user = await request("POST", "/change-password", { current_password: currentPassword, new_password: newPassword });
+  saveUser(user);
+  return user;
+}
+
+const lookupJoinCode = (code) => request("GET", "/join/" + encodeURIComponent(code.trim()));
+
+async function register(joinCode, name, email, password, pledgeClass) {
+  return saveSession(await request("POST", "/register", { join_code: joinCode, name, email, password, pledge_class: pledgeClass }));
 }
 
 // shared
@@ -134,9 +274,7 @@ function submitWeek(weekId, grades, screenshot) {
 async function screenshotUrl(id) {
   let res;
   try {
-    res = await fetch(API_BASE + "/screenshots/" + id, {
-      headers: { Authorization: "Bearer " + sessionStorage.getItem(TOKEN_KEY) },
-    });
+    res = await fetch(API_BASE + "/screenshots/" + id, { headers: authHeaders() });
   } catch (err) {
     throw new Error("Can't reach the server. Is the backend running on port 8000?");
   }
@@ -158,6 +296,19 @@ const saveFlagRules = (rules) => request("PUT", "/settings/flags", rules);
 const saveGradeScale = (rows) => request("PUT", "/settings/grade-scale", rows);
 const createTerm = (term) => request("POST", "/terms", term);
 
+// the chair's house tools
+
+const getHouse = () => request("GET", "/house");
+const newJoinCode = () => request("POST", "/house/join-code");
+const setJoinEnabled = (enabled) => request("POST", "/house/join-enabled", { enabled });
+const getRoster = () => request("GET", "/roster");
+const previewRoster = (text) => request("POST", "/roster/preview", { text });
+const addRoster = (text) => request("POST", "/roster", { text });
+const removeRosterEntry = (id) => request("DELETE", "/roster/" + id);
+const getPending = () => request("GET", "/pending");
+const approvePending = (userId, rosterEntryId) => request("POST", "/pending/" + userId + "/approve", { roster_entry_id: rosterEntryId });
+const rejectPending = (userId) => request("POST", "/pending/" + userId + "/reject");
+
 // chair management, always done as the chair on the member's data
 
 const muteFlag = (userId, weekId, kind, courseId, reason) =>
@@ -172,5 +323,22 @@ const deleteNote = (noteId) => request("DELETE", "/notes/" + noteId);
 const editMember = (userId, changes) => request("PATCH", "/members/" + userId, changes);
 const deactivateMember = (userId, reason) => request("POST", "/members/" + userId + "/deactivate", { reason });
 const reactivateMember = (userId, reason) => request("POST", "/members/" + userId + "/reactivate", { reason });
+const makeChair = (userId) => request("POST", "/members/" + userId + "/make-chair");
 const deleteMember = (userId, confirmName, reason) => request("DELETE", "/members/" + userId, { confirm_name: confirmName, reason });
 const getMemberLog = (userId) => request("GET", "/members/" + userId + "/log");
+
+// site admin
+
+const getAdminHouses = () => request("GET", "/admin/houses");
+const createHouse = (house) => request("POST", "/admin/houses", house);
+const getAdminHouse = (id) => request("GET", "/admin/houses/" + id);
+const editHouse = (id, changes) => request("PATCH", "/admin/houses/" + id, changes);
+const deactivateHouse = (id) => request("POST", "/admin/houses/" + id + "/deactivate");
+const reactivateHouse = (id) => request("POST", "/admin/houses/" + id + "/reactivate");
+const newHouseJoinCode = (id) => request("POST", "/admin/houses/" + id + "/join-code");
+const setHouseChair = (id, userId) => request("POST", "/admin/houses/" + id + "/chair", { user_id: userId });
+const deleteHouse = (id, confirmName) => request("DELETE", "/admin/houses/" + id, { confirm_name: confirmName });
+const getAdminUsers = (filters) => request("GET", "/admin/users" + query(filters));
+const getAdminUser = (id) => request("GET", "/admin/users/" + id);
+const editAdminUser = (id, changes) => request("PATCH", "/admin/users/" + id, changes);
+const setTempPassword = (id) => request("POST", "/admin/users/" + id + "/temp-password");
