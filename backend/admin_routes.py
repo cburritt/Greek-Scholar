@@ -97,6 +97,8 @@ def give_temp_password(session: Session, user: User) -> str:
     password = temp_password()
     user.password_hash = hash_password(password)
     user.must_change_password = True
+    # anyone still logged in as them is logged out
+    user.token_version += 1
     session.add(user)
     return password
 
@@ -317,13 +319,26 @@ def edit_user(user_id: int, data: AdminUserEditIn, admin: User = Depends(require
 
     for field, value in changes.items():
         old = getattr(user, field)
-        if old != value:
+        if old == value:
+            continue
+        if field == "status":
+            log(session, admin.id, status_action(old, value), user.id, house_id=user.house_id, old_value=old, new_value=value)
+        else:
             log(session, admin.id, "edit_member", user.id, house_id=user.house_id, detail=field, old_value=old, new_value=value)
-            setattr(user, field, value)
+        setattr(user, field, value)
     session.add(user)
     session.commit()
     session.refresh(user)
     return user_row(user, {user.house_id: house_name(session, user)})
+
+
+def status_action(old: str, new: str) -> str:
+    # the same log names the chair's own routes use
+    if new == "inactive":
+        return "deactivate"
+    if old == "pending":
+        return "approve_member"
+    return "reactivate"
 
 
 @router.post("/users/{user_id}/temp-password", response_model=TempPasswordOut)

@@ -13,7 +13,7 @@ import house_routes
 import manage_routes
 import member_routes
 import screenshots
-from auth import Acting, CodedError, is_read_only, require_house
+from auth import Acting, CodedError, dev_mode, is_read_only, require_house
 from clock import house_now
 from database import create_db, get_session
 from grading import load_scale
@@ -27,25 +27,20 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Greek Scholar API", lifespan=lifespan)
+def docs_settings() -> dict:
+    # /docs, /redoc and /openapi.json only with GS_DEV=1, so a real server doesn't hand out a map of every route
+    if dev_mode():
+        return {}
+    return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
+
+app = FastAPI(title="Greek Scholar API", lifespan=lifespan, **docs_settings())
 
 
 @app.exception_handler(CodedError)
 async def coded_error(request: Request, err: CodedError):
     # the frontend reads code to send the user to the right page
     return JSONResponse(status_code=err.status_code, content={"detail": err.detail, "code": err.code})
-
-
-# a screenshot is 5 MB at most, so anything much bigger is refused before it's read
-MAX_REQUEST_BYTES = 6 * 1024 * 1024
-
-
-@app.middleware("http")
-async def limit_body_size(request: Request, call_next):
-    length = request.headers.get("content-length")
-    if length is not None and length.isdigit() and int(length) > MAX_REQUEST_BYTES:
-        return JSONResponse(status_code=413, content={"detail": "The upload is too large (5 MB max for a screenshot)"})
-    return await call_next(request)
 
 
 # the admin's view-as token can look at everything but change nothing
@@ -59,6 +54,65 @@ async def block_writes_when_viewing(request: Request, call_next):
         if header.lower().startswith("bearer ") and is_read_only(header[7:].strip()):
             return JSONResponse(status_code=403, content={"detail": "Read-only view", "code": "read_only"})
     return await call_next(request)
+
+
+# a screenshot is 5 MB at most, so anything much bigger is refused before it's read
+MAX_REQUEST_BYTES = 6 * 1024 * 1024
+TOO_LARGE = {"detail": "The upload is too large (5 MB max for a screenshot)"}
+
+
+class BodyTooLarge(Exception):
+    pass
+
+
+class LimitBodySize:
+    # counts the body as it arrives, so a request with no content-length (chunked) can't get past the limit
+    # it sits outside the routes, so nobody can stream a huge upload to disk before the login check
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        # a content-length that is already too big is refused before anything is read
+        for name, value in scope["headers"]:
+            if name == b"content-length" and value.isdigit() and int(value) > self.max_bytes:
+                await JSONResponse(status_code=413, content=TOO_LARGE)(scope, receive, send)
+                return
+
+        state = {"total": 0, "too_big": False, "started": False}
+
+        async def counted_receive():
+            message = await receive()
+            if message["type"] == "http.request":
+                state["total"] += len(message.get("body", b""))
+                if state["total"] > self.max_bytes:
+                    state["too_big"] = True
+                    raise BodyTooLarge()
+            return message
+
+        async def guarded_send(message):
+            # once the body is too big, whatever the app answers is replaced by the 413
+            if state["too_big"]:
+                return
+            if message["type"] == "http.response.start":
+                state["started"] = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted_receive, guarded_send)
+        except Exception:
+            if not state["too_big"]:
+                raise
+        if state["too_big"] and not state["started"]:
+            await JSONResponse(status_code=413, content=TOO_LARGE)(scope, receive, send)
+
+
+app.add_middleware(LimitBodySize, max_bytes=MAX_REQUEST_BYTES)
 
 
 # let the frontend dev server call the api, added last so it wraps every response including errors

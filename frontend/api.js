@@ -237,10 +237,10 @@ async function loginCode(ticket, code) {
   return saveSession(await request("POST", "/login/code", { login_ticket: ticket, code }));
 }
 
+// the server logs out every other session and sends a fresh token for this tab
 async function changePassword(currentPassword, newPassword) {
-  const user = await request("POST", "/change-password", { current_password: currentPassword, new_password: newPassword });
-  saveUser(user);
-  return user;
+  const data = await request("POST", "/change-password", { current_password: currentPassword, new_password: newPassword });
+  return saveSession(data);
 }
 
 const lookupJoinCode = (code) => request("GET", "/join/" + encodeURIComponent(code.trim()));

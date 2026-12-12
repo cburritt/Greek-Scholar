@@ -23,6 +23,8 @@ python seed.py --sample
 
 This makes a dev admin, two sample houses with members, grades and screenshots, a roster and a pending sign-up. It prints every login and both join codes at the end.
 
+The dev admin has no two-step login, so it logs in with just the password. For now the backend doesn't refuse an admin without two-step login, so never use the sample admin on a real server.
+
 ### For real use
 
 ```bash
@@ -30,7 +32,7 @@ python seed.py
 python create_admin.py
 ```
 
-`seed.py` with no flags only makes the tables. `create_admin.py` asks for your email and a password, shows a QR code for your authenticator app (Google Authenticator, 1Password, Authy...), and asks for one code to make sure it works before saving. The admin account always has two-step login.
+`seed.py` with no flags only makes the tables. `create_admin.py` asks for your email and a password, shows a QR code for your authenticator app (Google Authenticator, 1Password, Authy...), and asks for one code to make sure it works before saving. The admin account always has two-step login. If you can't scan the QR code, run it with `--show-secret` to also print the `otpauth://` link for adding the account by hand (that link contains your secret, so don't share it).
 
 After that, log in as the admin and create each house from the Houses page. Creating a house also makes its first chair and shows a temporary password once, for you to send them. They pick their own password at first login, set up the term in Settings, paste their roster, and share the house's join code with members.
 
@@ -53,6 +55,15 @@ Backend (from `backend/`, with the venv active):
 uvicorn main:app --port 8000
 ```
 
+For local testing, turn on dev mode first so the API docs are served:
+
+```powershell
+$env:GS_DEV = "1"
+uvicorn main:app --port 8000
+```
+
+Never set `GS_DEV` for real use.
+
 Frontend (from the repo root):
 
 ```bash
@@ -65,7 +76,7 @@ Then open http://localhost:5500
 
 Deadlines use the chapter's time zone, Central by default, and every house uses the same one for now. To use a different one, set `HOUSE_TZ` before starting the backend (and before running `seed.py`), e.g. `$env:HOUSE_TZ = "America/New_York"` in PowerShell. Any IANA zone name works.
 
-The API docs are at http://localhost:8000/docs
+With `GS_DEV=1` the API docs are at http://localhost:8000/docs. Without it, `/docs`, `/redoc` and `/openapi.json` are turned off.
 
 ## Sample logins
 
@@ -73,7 +84,7 @@ After `python seed.py --sample`:
 
 | Who | Email | Password |
 |---|---|---|
-| Site admin (no two-step login, local only) | admin@test.com | admin123 |
+| Site admin (no two-step login) | admin@test.com | admin123 |
 | **House A, "Pi Kappa Phi, Delta Chi"** | | |
 | Chair (Chris Walker) | chair@test.com | chair123 |
 | Members | alex, jordan, sam, taylor, morgan, casey @test.com | test123 |

@@ -45,6 +45,22 @@ class User(SQLModel, table=True):
     # admin two-step login
     totp_secret: Optional[str] = None
     totp_enabled: bool = False
+    # the 30 second step of the last code that logged in, a code from that step or earlier can't be used again
+    totp_last_step: Optional[int] = None
+    # goes up when the password changes, tokens made before that stop working
+    token_version: int = 0
+
+
+class LoginTicket(SQLModel, table=True):
+    # one row per password step of a two-step login, so a ticket works once and only takes a few wrong codes
+    id: Optional[int] = Field(default=None, primary_key=True)
+    jti: str = Field(unique=True, index=True)
+    # not a foreign key, tickets are short lived and never block deleting a user
+    user_id: int
+    wrong_codes: int = 0
+    # set once the ticket logs in or has too many wrong codes
+    closed: bool = False
+    expires_at: NaiveDatetime
 
 
 class RosterEntry(SQLModel, table=True):

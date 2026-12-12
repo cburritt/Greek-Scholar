@@ -75,7 +75,8 @@ def test_create_house_with_its_chair(client, admin):
     # the chair logs in with the temp password and has to pick a new one
     chair = login(client, "newchair@test.com", temp)
     assert client.get("/members", headers=chair).json()["code"] == "must_change_password"
-    client.post("/change-password", json={"current_password": temp, "new_password": "nina-password"}, headers=chair)
+    res = client.post("/change-password", json={"current_password": temp, "new_password": "nina-password"}, headers=chair)
+    chair = {"Authorization": "Bearer " + res.json()["access_token"]}
     assert client.get("/members", headers=chair).status_code == 200
     assert client.get("/settings/flags", headers=chair).status_code == 200
 
@@ -177,8 +178,9 @@ def test_users_search_and_edit(client, chair, admin, house):
     # moving houses isn't offered
     client.patch(f"/admin/users/{uid}", json={"house_id": other_id}, headers=admin)
     assert client.get(f"/admin/users/{uid}", headers=admin).json()["house_id"] == house[0]
-    # every admin edit is logged
-    assert count(AuditLog, AuditLog.action == "edit_member", AuditLog.target_user_id == uid) == 4
+    # every admin edit is logged, the status change under its own name
+    assert count(AuditLog, AuditLog.action == "edit_member", AuditLog.target_user_id == uid) == 3
+    assert count(AuditLog, AuditLog.action == "deactivate", AuditLog.target_user_id == uid) == 1
 
 
 def test_admin_change_chair_works_without_a_chair(client, admin):
@@ -237,3 +239,21 @@ def test_view_as_only_for_house_members(client, chair, admin, house):
     client.post(f"/members/{uid}/deactivate", json={"reason": "left"}, headers=chair)
     assert client.post(f"/admin/view-as/{uid}", headers=admin).status_code == 400
     assert client.post("/admin/view-as/99999", headers=admin).status_code == 404
+
+
+def test_status_changes_use_the_right_log_names(client, chair, admin, house):
+    alex, _ = register(client, "Alex", "alex@test.com")
+    pat, _ = register(client, "Pat", "pat@test.com", on_roster=False)
+
+    def edit(uid, status):
+        res = client.patch(f"/admin/users/{uid}", json={"status": status}, headers=admin)
+        assert res.status_code == 200, res.text
+
+    edit(alex, "inactive")
+    edit(alex, "active")
+    edit(pat, "active")
+    assert count(AuditLog, AuditLog.action == "deactivate", AuditLog.target_user_id == alex) == 1
+    assert count(AuditLog, AuditLog.action == "reactivate", AuditLog.target_user_id == alex) == 1
+    assert count(AuditLog, AuditLog.action == "approve_member", AuditLog.target_user_id == pat) == 1
+    # status changes are no longer logged as an edit of the status field
+    assert count(AuditLog, AuditLog.action == "edit_member", AuditLog.detail == "status") == 0

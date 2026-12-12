@@ -35,7 +35,7 @@ A sign-up who wasn't on the roster is **pending** until the chair approves them.
 
 | Piece | Choice | Why |
 |---|---|---|
-| Backend | Python, FastAPI | Minimal, built-in `/docs` page for testing |
+| Backend | Python, FastAPI | Minimal, built-in `/docs` page for testing (only served with `GS_DEV=1`) |
 | Database | SQLite via SQLModel | Single file, one class is both table and schema |
 | Auth | bcrypt password hashes + JWT tokens, TOTP (`pyotp`) two-step login for the admin | Simple, and the one account that sees every house gets a second factor |
 | Frontend | Plain HTML/CSS/JS | No build step |
@@ -48,9 +48,10 @@ Every house-owned row has a `house_id`, and every query is scoped to the house o
 | Table | Fields | Notes |
 |---|---|---|
 | **House** | name, school, join_code, join_enabled, active, grade_entry, created_at | `join_code` is 8 characters from a set with no look-alikes (no 0/O, 1/I/L), shown as `XXXX-XXXX`. `active` false hides the house and logs out everyone in it. `grade_entry` is `percent` for now, `letter` later. |
-| **User** | house_id, name, email, password_hash, role, is_chair, pledge_class, created_at, approved_at, status, must_change_password, last_login_at, totp_secret, totp_enabled | `role` is `member` or `admin` (the admin has no house). `status` is `pending`, `active` or `inactive`. `approved_at` (or `created_at` if later) is when they became a member, so weeks due before that don't count as missing. `totp_*` is the admin's two-step login. |
+| **User** | house_id, name, email, password_hash, role, is_chair, pledge_class, created_at, approved_at, status, must_change_password, last_login_at, totp_secret, totp_enabled, totp_last_step, token_version | `role` is `member` or `admin` (the admin has no house). `status` is `pending`, `active` or `inactive`. `approved_at` (or `created_at` if later) is when they became a member, so weeks due before that don't count as missing. `totp_*` is the admin's two-step login. `token_version` goes up when the password changes, which ends older sessions. |
 | **RosterEntry** | house_id, name, match_name, email, pledge_class, user_id, created_at | the chair's list of who should join. `match_name` is the name lower-cased with extra spaces and punctuation removed. `user_id` is set once someone joins as that entry. |
 | **LoginAttempt** | key, failed_count, window_start, locked_until | rate limiting for logins and join-code lookups (see Security) |
+| **LoginTicket** | jti, user_id, wrong_codes, closed, expires_at | one per two-step login, so a ticket works once and takes at most 5 wrong codes (see Security) |
 | **Term** | house_id, name, start_date, end_date, due_weekday, due_time | `due_weekday`: 0 = Monday … 6 = Sunday |
 | **Week** | term_id, number, start_date, due_at | generated when the term is created |
 | **Course** | user_id, term_id, code, name, credits, dropped_at | dropping sets `dropped_at` instead of deleting, so past weeks keep the class |
@@ -190,10 +191,10 @@ Every management action, plus every member resubmit that changes a grade, adds a
 | `mute_flag` / `unmute_flag` | week, flag label, reason |
 | `add_note` / `edit_note` / `delete_note` | week (if any), note text |
 | `edit_member` | field, old → new |
-| `deactivate` / `reactivate` | reason |
+| `deactivate` / `reactivate` | reason (from the chair), or old → new status (when the admin changes it on the user page) |
 | `delete_member` | reason only |
 | `handoff` | old chair → new chair |
-| `approve_member` / `reject_member` | (reject keeps no name, since the account is deleted) |
+| `approve_member` / `reject_member` | approving from the chair dashboard or the admin user page (reject keeps no name, since the account is deleted) |
 | `add_roster` / `remove_roster` | how many were added / who was removed |
 | `new_join_code` / `join_enabled` | |
 | `create_house`, `edit_house`, `deactivate_house` / `reactivate_house`, `delete_house`, `temp_password`, `view_as` | admin actions, with the admin as the actor |
@@ -247,7 +248,7 @@ Each house has one join code. The chair sees it on the Roster page and can turn 
 2. The form shows **"Joining Pi Kappa Phi, Delta Chi"**, then name, email (any email), password, pledge class and the consent checkbox: "I agree to share my grades, and the Canvas screenshots I upload with them, with my house's scholarship chair."
 3. `POST /register` checks the code again, then looks for a roster match, in this order:
    - the email matches a roster entry's email
-   - otherwise, exactly one unclaimed roster entry has the same name (after `match_name` cleanup)
+   - otherwise, exactly one unclaimed roster entry has the same name (after `match_name` cleanup) **and that entry has no email**. An entry with an email can only be claimed with that email, so someone who knows a listed name can't take that person's spot.
    - otherwise (no match, or two entries with that name) there is no match
 4. **Match:** the account is `active`, the roster entry is linked, and the roster's pledge class is used if it has one. They go to `classes.html?welcome=1` ("Add your classes for this term", then Done), and then `submit.html` with "You're all set. Grades are due every Sunday at 11:59 PM." using the term's real due day and time.
 5. **No match:** the account is `pending` and they go to `waiting.html`: "Waiting for your chair to approve you."
@@ -273,7 +274,7 @@ There is one admin, the owner. It is made with `python create_admin.py`, never t
 - **Houses** (`admin.html`): every house with its chair, member counts and join code. "New house" creates the house, its defaults and its first chair in one form, and shows the chair's **temporary password** once.
 - **House page** (`admin-house.html`): edit name and school, deactivate / reactivate, permanent delete (type the house name to confirm), the join code, the chair picker, and the members table with "View as" and an edit link. **"Open chair dashboard"** remembers the house in `sessionStorage` (`gs_admin_house`) and opens `chair.html`; `api.js` then sends `X-House-Id` with every request, and the sidebar shows the chair links plus "Back to admin". Every chair route works for the admin this way.
 - **Users** (`admin-users.html`, `admin-user.html`): search by name or email, filter by house, role and status. The user page edits name, email, pledge class, status and chair, approves a pending sign-up, sets a temporary password, and has "View as". Users can't be moved between houses.
-- **Temporary passwords:** a random three-word password, shown once and stored only as a hash. The user must pick a new one at their next login: every route except `/me` and `/change-password` returns 403 `code: "must_change_password"`, and the frontend sends them to `change-password.html`. The admin's own password is reset with `python create_admin.py --reset-password`.
+- **Temporary passwords:** three random words and a two-digit number (like `river-maple-otter-42`, about 29 bits, made with `secrets`), shown once and stored only as a hash. The user must pick a new one at their next login: every route except `/me` and `/change-password` returns 403 `code: "must_change_password"`, and the frontend sends them to `change-password.html`. The admin's own password is reset with `python create_admin.py --reset-password`.
 - **Read-only View-as:** see Security.
 
 ## API
@@ -288,7 +289,7 @@ Every route except login, join and register needs a token. Chair routes also wor
 | POST | `/login` | form with `username` (email) + `password`. Returns token + user, or for the admin `needs_code` + a 5-minute `login_ticket`. Rate limited. |
 | POST | `/login/code` | the ticket and the 6-digit code from the authenticator app, returns token + user |
 | GET | `/me` | the logged in user, with `is_chair`, `status`, `must_change_password` and `house_name` |
-| POST | `/change-password` | current and new password. Clears `must_change_password`. |
+| POST | `/change-password` | current and new password. Clears `must_change_password`, logs out every other session, and returns a fresh token + user. |
 
 ### Shared (the house's members, and the admin with `X-House-Id`)
 | Method | Endpoint | Description |
@@ -417,14 +418,16 @@ scholarship-tracker/
 - **House isolation.** Every route works out the acting house from the logged in user (or, for the admin, the `X-House-Id` header), and every id in a request (member, week, course, note, mute, roster entry, screenshot) is checked against that house. Anything from another house is a 404, the same as if it didn't exist.
 - **Outside attackers are the threat.** The owner is the only admin, so the app doesn't try to protect against a bad admin; admin actions are logged for history only.
 - Passwords are hashed with bcrypt and never stored, shown or logged in plain text, temporary ones included. They must be 8+ characters and at most 72 bytes (bcrypt's limit).
-- **Two-step login for the admin.** After the password, the admin enters a 6-digit code from an authenticator app (TOTP, `pyotp`, one 30-second step of clock drift allowed). The password step returns only a 5-minute ticket that is good for nothing but the code step. Admin tokens last 8 hours.
-- **Rate limiting.** Logins: 5 failed tries per IP + email in 15 minutes locks that pair for 15 minutes (3 tries for the admin). The lockout message is the same whether the email exists or not. Join-code lookups: 20 per IP per 10 minutes, and wrong codes at sign-up count too, so codes can't be guessed. The counters are kept in the `LoginAttempt` table, not in memory, so restarting the backend doesn't reset them. They are keyed by IP, so many people behind one network share a join-code limit; that's fine for chapter sizes.
+- **Two-step login for the admin.** After the password, the admin enters a 6-digit code from an authenticator app (TOTP, `pyotp`, one 30-second step of clock drift allowed). The password step returns only a 5-minute ticket that is good for nothing but the code step. Each ticket has a random id kept in the `LoginTicket` table, works **once**, and stops working after **5 wrong codes**. A code can't be used twice either: the 30-second step of the last code that logged in is kept on the user (`totp_last_step`), and any code from that step or earlier is refused. Wrong codes also count toward the login rate limit. Admin tokens last 8 hours. **For now** an admin account without two-step login (like the sample admin from `seed.py --sample`) logs in with just the password. Before real use this should go back to refusing it with 403 unless the backend runs with `GS_DEV=1`. Admins made with `create_admin.py` still always have two-step login.
+- **Rate limiting.** Logins: 5 failed tries per IP + email in 15 minutes locks that pair for 15 minutes. That number is the same for **every email**, the admin's, a member's or one that doesn't exist, and so is the message, so neither the count nor the wording shows which emails have accounts or which one is the admin. On top of that, 30 failed tries from one IP across any emails in 15 minutes locks that IP for 15 minutes (same message), so one IP can't try a password on every account. Wrong two-step codes and wrong current passwords on change-password count as failed tries. Join-code lookups: 20 per IP per 10 minutes, and wrong codes at sign-up count too. Once the limit is used up, sign-up is refused before the code is even checked, so the right code waits too and the limit really stops guessing. The counters are kept in the `LoginAttempt` table, not in memory, so restarting the backend doesn't reset them. They are keyed by IP, so many people behind one network share a join-code limit; that's fine for chapter sizes.
 - Logging in with a wrong email takes as long as a wrong password, and both give the same message, so you can't tell which emails have accounts. Registering with a used email does say it's taken.
-- Tokens are signed with `SECRET_KEY` from the environment, or a random key the backend makes once and keeps in `backend/.secret_key` (git-ignored). Tokens last 24 hours (8 for the admin, 1 for View-as). A token says what it's for (`access` or the login ticket's `totp`), so one can't be used as the other.
+- Tokens are signed with `SECRET_KEY` from the environment, or a random key the backend makes once and keeps in `backend/.secret_key` (git-ignored). Tokens last 24 hours (8 for the admin, 1 for View-as). A token says what it's for (`access` or the login ticket's `totp`), so one can't be used as the other. Access tokens also carry the user's `token_version` as `ver`. Changing your password or getting a temporary password from the admin raises it, so every token made before stops working right away (other tabs and devices are logged out). `/change-password` sends back a fresh token so the tab doing the change stays logged in. A View-as token carries the member's own version. A token with no `exp` or no `sub` is never accepted.
 - Deactivated or deleted members, and everyone in a deactivated house, are locked out right away, even if they still have a token
 - Sqlite foreign keys are turned on, so rows can't point at deleted data
 - Everything the frontend shows is set with `textContent`, never as HTML, so a name or note can't inject script
 - Chart.js loads with an integrity hash, so a changed CDN file won't run
+- `/docs`, `/redoc` and `/openapi.json` are only served with `GS_DEV=1`, so a real server doesn't publish a map of every route
+- `create_admin.py` only prints the `otpauth://` link (which holds the two-step secret) when run with `--show-secret`
 - Members agree to share grades and Canvas screenshots with their chair when they sign up
 - Screenshots are checked by opening them as images, re-saved to strip hidden data, stored under random names, and only served to their owner, their house's chair and the admin, with headers that stop the browser treating them as anything but an image
 - Only the house's chair (and the admin) can see other members' grades. Members can't see flags.
@@ -473,7 +476,7 @@ Chair grade corrections don't need a screenshot. Weeks submitted before this fea
 
 ### Keeping it safe (still needed for the MVP)
 
-- **Checks:** only PNG, JPEG or WebP, checked by opening the image (not by trusting the file extension), 5 MB max. Requests over 6 MB are refused before the server reads them.
+- **Checks:** only PNG, JPEG or WebP, checked by opening the image (not by trusting the file extension), 5 MB max. The image's width × height is checked from its header before any pixels are unpacked, and anything over 12 megapixels is refused ("too big"), so a small file that claims a giant size can't use up memory. Requests over 6 MB are refused with 413: right away when the `Content-Length` header says so, and otherwise as soon as more than 6 MB has arrived, so a chunked upload with no length can't get past it. This happens before the login check, so nobody can stream a huge upload to disk.
 - **Re-encoding:** each image is re-saved with Pillow, which strips hidden data like location and EXIF
 - **Storage:** files are saved under a random name in `backend/uploads/`, which is git-ignored and never served directly
 - **Access:** only the member who uploaded it, their house's chair and the admin can open it. The page loads it with the login token, so no public image links exist.

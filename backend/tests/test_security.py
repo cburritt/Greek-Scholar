@@ -4,13 +4,14 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 import pyotp
+from sqlalchemy import delete
 from sqlmodel import Session, select
 
 import clock
-from auth import SECRET_KEY, verify_password
+from auth import SECRET_KEY, TEMP_WORDS, temp_password, verify_password
 from conftest import PASSWORD, headers, login, make_user, register
 from database import engine
-from models import AuditLog, User
+from models import AuditLog, LoginAttempt, User
 
 
 def admin_with_two_step():
@@ -50,6 +51,16 @@ def test_password_alone_is_not_enough_for_the_admin(client):
     assert client.post("/login/code", json={"login_ticket": token, "code": pyotp.TOTP(secret).now()}).status_code == 401
 
 
+def test_admin_without_two_step_logs_in_with_the_password(client, monkeypatch):
+    # for now an admin without two-step isn't refused, even outside dev mode
+    make_user("plain@test.com", name="Plain Admin", role="admin")
+    monkeypatch.delenv("GS_DEV", raising=False)
+    res = try_login(client, "plain@test.com")
+    assert res.status_code == 200
+    assert res.json()["user"]["role"] == "admin"
+    assert try_login(client, "plain@test.com", "wrong-pass").status_code == 401
+
+
 def test_login_ticket_expires(client):
     uid, secret = admin_with_two_step()
     old = jwt.encode(
@@ -59,6 +70,54 @@ def test_login_ticket_expires(client):
     )
     res = client.post("/login/code", json={"login_ticket": old, "code": pyotp.TOTP(secret).now()})
     assert res.status_code == 401
+
+
+def clear_lockouts():
+    with Session(engine) as s:
+        s.exec(delete(LoginAttempt))
+        s.commit()
+
+
+def code_step(client, ticket, code):
+    return client.post("/login/code", json={"login_ticket": ticket, "code": code})
+
+
+def test_a_ticket_and_a_code_only_work_once(client):
+    _, secret = admin_with_two_step()
+    code = pyotp.TOTP(secret).now()
+    ticket = try_login(client, "owner@test.com").json()["login_ticket"]
+    assert code_step(client, ticket, code).status_code == 200
+
+    # the same ticket and code again
+    again = code_step(client, ticket, code)
+    assert again.status_code == 401
+    assert "timed out" in again.json()["detail"]
+
+    # a fresh ticket, but the code already logged in once
+    fresh = try_login(client, "owner@test.com").json()["login_ticket"]
+    reused = code_step(client, fresh, code)
+    assert reused.status_code == 401
+    assert reused.json()["detail"] == "That code isn't right. Check your authenticator app and try again."
+
+
+def test_too_many_wrong_codes_close_the_ticket(client):
+    _, secret = admin_with_two_step()
+    ticket = try_login(client, "owner@test.com").json()["login_ticket"]
+    # the ip + email lock is cleared each time, so only the ticket's own count is being tested
+    details = []
+    for _ in range(6):
+        clear_lockouts()
+        res = code_step(client, ticket, "000000")
+        assert res.status_code == 401
+        details.append(res.json()["detail"])
+    assert details[:5] == ["That code isn't right. Check your authenticator app and try again."] * 5
+    assert "timed out" in details[5]
+    # the ticket is dead even with the right code
+    clear_lockouts()
+    assert code_step(client, ticket, pyotp.TOTP(secret).now()).status_code == 401
+    # a new login still works
+    fresh = try_login(client, "owner@test.com").json()["login_ticket"]
+    assert code_step(client, fresh, pyotp.TOTP(secret).now()).status_code == 200
 
 
 def test_member_tokens_last_a_day(client):
@@ -84,17 +143,40 @@ def test_lockout_after_five_and_it_looks_the_same_for_unknown_emails(client, tra
     assert try_login(client, "alex@test.com").status_code == 200
 
 
-def test_admin_locks_after_three_and_wrong_codes_count(client):
-    _, secret = admin_with_two_step()
-    statuses = [try_login(client, "owner@test.com", "wrong-pass").status_code for _ in range(3)]
-    assert statuses == [401, 401, 429]
+def test_admin_lockout_looks_like_any_other_email(client):
+    # the admin locks after the same number of tries as an unknown email, so the count doesn't give away the admin's email
+    admin_with_two_step()
+    admin = [try_login(client, "owner@test.com", "wrong-pass") for _ in range(6)]
+    unknown = [try_login(client, "nobody@test.com", "wrong-pass") for _ in range(6)]
+    assert [r.status_code for r in admin] == [401, 401, 401, 401, 429, 429]
+    assert [r.status_code for r in admin] == [r.status_code for r in unknown]
+    assert [r.json() for r in admin] == [r.json() for r in unknown]
 
+
+def test_wrong_codes_count_toward_the_lockout(client):
+    _, secret = admin_with_two_step()
     make_user("owner2@test.com", name="Owner 2", role="admin", totp_secret=secret, totp_enabled=True)
     ticket = try_login(client, "owner2@test.com").json()["login_ticket"]
-    codes = [client.post("/login/code", json={"login_ticket": ticket, "code": "000000"}).status_code for _ in range(3)]
-    assert codes == [401, 401, 429]
-    # locked, so even the right code is refused
-    assert client.post("/login/code", json={"login_ticket": ticket, "code": pyotp.TOTP(secret).now()}).status_code == 429
+    codes = [client.post("/login/code", json={"login_ticket": ticket, "code": "000000"}).status_code for _ in range(5)]
+    assert codes == [401, 401, 401, 401, 429]
+    # the ticket is closed after 5 wrong codes, and a new password login waits out the lock
+    assert client.post("/login/code", json={"login_ticket": ticket, "code": pyotp.TOTP(secret).now()}).status_code == 401
+    assert try_login(client, "owner2@test.com").status_code == 429
+
+
+def test_one_ip_cant_try_every_account(client):
+    # four wrong tries each on many emails stays under the per-email limit, but the ip limit catches it
+    statuses = []
+    for n in range(31):
+        statuses.append(try_login(client, "person" + str(n // 4) + "@test.com", "wrong-pass").status_code)
+    assert statuses[:29] == [401] * 29
+    assert statuses[29] == 429
+    assert statuses[30] == 429
+    # a real account from the same ip waits too, with the same message
+    register(client, "Alex", "alex@test.com")
+    res = try_login(client, "alex@test.com")
+    assert res.status_code == 429
+    assert res.json()["detail"] == "Too many tries, wait 15 minutes."
 
 
 def test_a_good_login_resets_the_count(client):
@@ -127,7 +209,7 @@ def test_temp_password(client, admin, house):
     assert res.status_code == 200, res.text
     temp = res.json()["temp_password"]
     assert res.json()["user"]["must_change_password"] is True
-    assert len(temp.split("-")) == 3
+    assert len(temp.split("-")) == 4
 
     # only the hash is kept, and it isn't logged anywhere
     with Session(engine) as s:
@@ -152,13 +234,42 @@ def test_temp_password(client, admin, house):
     same = client.post("/change-password", json={"current_password": temp, "new_password": temp}, headers=token)
     assert same.status_code == 400
     ok = client.post("/change-password", json={"current_password": temp, "new_password": "brand-new-pass"}, headers=token)
-    assert ok.status_code == 200 and ok.json()["must_change_password"] is False
+    assert ok.status_code == 200 and ok.json()["user"]["must_change_password"] is False
+    token = headers(ok.json()["access_token"])
     assert client.get("/weeks", headers=token).status_code == 200
     assert try_login(client, "alex@test.com", "brand-new-pass").status_code == 200
 
     # the admin's own password is reset with the command line tool
     me = client.get("/me", headers=admin).json()["id"]
     assert client.post(f"/admin/users/{me}/temp-password", headers=admin).status_code == 400
+
+
+def test_changing_the_password_ends_other_sessions(client, chair):
+    other_tab = login(client, "chair@test.com")
+    res = client.post("/change-password", json={"current_password": PASSWORD, "new_password": "another-pass"}, headers=chair)
+    assert res.status_code == 200
+    # the old tokens stop working, the one that came back works
+    assert client.get("/me", headers=chair).status_code == 401
+    assert client.get("/me", headers=other_tab).status_code == 401
+    fresh = headers(res.json()["access_token"])
+    assert client.get("/me", headers=fresh).json()["email"] == "chair@test.com"
+
+
+def test_temp_password_ends_their_sessions(client, admin):
+    register(client, "Alex", "alex@test.com")
+    alex = login(client, "alex@test.com")
+    uid = client.get("/me", headers=alex).json()["id"]
+    assert client.post(f"/admin/users/{uid}/temp-password", headers=admin).status_code == 200
+    assert client.get("/me", headers=alex).status_code == 401
+
+
+def test_temp_password_shape():
+    # three words and a two digit number
+    for _ in range(50):
+        parts = temp_password().split("-")
+        assert len(parts) == 4
+        assert all(word in TEMP_WORDS for word in parts[:3])
+        assert parts[3].isdigit() and 10 <= int(parts[3]) <= 99
 
 
 def test_anyone_can_change_their_password(client, chair):

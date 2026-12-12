@@ -59,6 +59,17 @@ def test_join_lookup(client, house):
     assert count(User) == 0
 
 
+def test_register_limit_stops_the_right_code_too(client, house):
+    _, code = house
+    statuses = [sign_up(client, "ZZZZ-ZZZZ", "Guess", "guess@test.com").status_code for _ in range(21)]
+    assert statuses[:20] == [404] * 20
+    assert statuses[20] == 429
+    # once the limit is used up, the right code is refused as well
+    res = sign_up(client, code, "Alex", "alex@test.com")
+    assert res.status_code == 429
+    assert count(User) == 0
+
+
 # matching
 
 def test_roster_email_match_comes_out_active(client, house):
@@ -88,6 +99,24 @@ def test_no_match_or_two_matches_is_pending(client, house):
     add_roster(house_id, "Taylor Brooks", "taylor@test.com")
     assert sign_up(client, code, "Taylor Brooks", "taylor@test.com").json()["user"]["status"] == "active"
     assert sign_up(client, code, "Taylor Brooks", "taylor2@test.com").json()["user"]["status"] == "pending"
+
+
+def test_name_alone_cannot_claim_an_entry_with_an_email(client, house):
+    house_id, code = house
+    entry = add_roster(house_id, "Jordan Lee", "jordan@ksu.edu")
+    # someone with the join code types the listed name with their own email
+    res = sign_up(client, code, "jordan  LEE", "attacker@evil.com")
+    assert res.json()["user"]["status"] == "pending"
+    with Session(engine) as s:
+        assert s.get(RosterEntry, entry).user_id is None
+    # the real jordan still gets in
+    real = sign_up(client, code, "Jordan Lee", "jordan@ksu.edu").json()["user"]
+    assert real["status"] == "active"
+    with Session(engine) as s:
+        assert s.get(RosterEntry, entry).user_id == real["id"]
+    # an entry with no email still matches by name
+    add_roster(house_id, "Casey Nguyen")
+    assert sign_up(client, code, "casey nguyen", "casey@test.com").json()["user"]["status"] == "active"
 
 
 def test_matching_order():

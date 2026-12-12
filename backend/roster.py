@@ -99,7 +99,9 @@ def parse_roster(text: str, existing: Optional[list[RosterEntry]] = None) -> lis
 
 
 def find_roster_match(session: Session, house_id: int, name: str, email: str) -> Optional[RosterEntry]:
-    # 1 an unmatched entry with the same email, 2 exactly one unmatched entry with the same name, 3 nothing
+    # 1 an unmatched entry with the same email
+    # 2 exactly one unmatched entry with the same name, and only if that entry has no email
+    # 3 nothing, so the chair approves them
     unmatched = session.exec(
         select(RosterEntry).where(RosterEntry.house_id == house_id, RosterEntry.user_id.is_(None))
     ).all()
@@ -111,6 +113,7 @@ def find_roster_match(session: Session, house_id: int, name: str, email: str) ->
 
     key = match_name(name)
     same_name = [e for e in unmatched if e.match_name == key]
-    if len(same_name) == 1:
+    # an entry with an email belongs to that email, so typing the name alone can't claim it
+    if len(same_name) == 1 and not same_name[0].email:
         return same_name[0]
     return None

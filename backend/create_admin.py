@@ -3,6 +3,7 @@
 #   python create_admin.py                 make the admin account
 #   python create_admin.py --reset-password  pick a new admin password
 #   python create_admin.py --reset-2fa       set up two-step login again on a new phone
+# add --show-secret to also print the otpauth link, for adding the account to the app by hand
 
 import sys
 from getpass import getpass
@@ -52,8 +53,12 @@ def set_up_two_step(email: str) -> str:
     code.make(fit=True)
     code.print_ascii(invert=True)
     print()
-    print("Or add it by hand with this link:")
-    print(uri)
+    # the link holds the secret itself, so it is only printed when asked for
+    if "--show-secret" in sys.argv:
+        print("Or add it by hand with this link (it holds your secret, don't share it):")
+        print(uri)
+    else:
+        print("Can't scan it? Run again with --show-secret to print a link for adding it by hand.")
     print()
     while True:
         entered = input("Type the 6-digit code from the app to confirm (or q to quit): ").strip()
@@ -66,8 +71,9 @@ def set_up_two_step(email: str) -> str:
 
 
 def clear_lockouts(session: Session, email: str):
-    # a locked-out owner can log in again right away
+    # a locked-out owner can log in again right away, including a lock on their ip
     session.execute(delete(LoginAttempt).where(LoginAttempt.key.like("login:%|" + email)))
+    session.execute(delete(LoginAttempt).where(LoginAttempt.key.like("login-ip:%")))
 
 
 def find_admin(session: Session, email: str) -> User:

@@ -14,6 +14,8 @@ TEST_DIR = tempfile.mkdtemp(prefix="greek-scholar-tests-")
 os.environ["GS_DB_PATH"] = str(Path(TEST_DIR) / "test.db")
 os.environ["GS_UPLOAD_DIR"] = str(Path(TEST_DIR) / "uploads")
 os.environ["SECRET_KEY"] = "test-secret-key-that-is-long-enough-for-hs256"
+# dev mode turns on /docs, the test that needs it off unsets it
+os.environ["GS_DEV"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient  # noqa: E402

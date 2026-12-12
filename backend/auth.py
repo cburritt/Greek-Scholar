@@ -1,3 +1,4 @@
+import hmac
 import os
 import secrets
 from dataclasses import dataclass
@@ -31,6 +32,11 @@ def load_secret_key() -> str:
 
 
 SECRET_KEY = load_secret_key()
+
+
+def dev_mode() -> bool:
+    # GS_DEV=1 is for local testing only: the sample admin without two-step, and the /docs pages
+    return os.environ.get("GS_DEV") == "1"
 ALGORITHM = "HS256"
 TOKEN_HOURS = 24
 ADMIN_TOKEN_HOURS = 8
@@ -56,7 +62,7 @@ def verify_password(password: str, password_hash: str) -> bool:
     return bcrypt.checkpw(data, password_hash.encode())
 
 
-# short, readable words for temporary passwords like river-lamp-42
+# short, readable words for temporary passwords like river-maple-otter-42
 TEMP_WORDS = (
     "acorn amber anchor apple arrow aspen atlas autumn badge bamboo banjo barley basil beacon berry birch "
     "bison blaze bloom boat bonfire breeze brick bridge brook bubble cabin cactus camel candle canoe canyon "
@@ -73,11 +79,10 @@ TEMP_WORDS = (
 
 
 def temp_password() -> str:
-    # two words and a number, easy to read out, only ever shown once
-    first = secrets.choice(TEMP_WORDS)
-    second = secrets.choice(TEMP_WORDS)
+    # three words and a two digit number, easy to read out, only ever shown once
+    words = [secrets.choice(TEMP_WORDS) for _ in range(3)]
     number = secrets.randbelow(90) + 10
-    return first + "-" + second + "-" + str(number)
+    return "-".join(words) + "-" + str(number)
 
 
 def new_totp_secret() -> str:
@@ -88,14 +93,25 @@ def totp_uri(secret: str, email: str) -> str:
     return pyotp.TOTP(secret).provisioning_uri(name=email, issuer_name="Greek Scholar")
 
 
-def totp_ok(secret: Optional[str], code: str) -> bool:
-    # allows one 30 second step either way for a slow phone clock
+def totp_step(secret: Optional[str], code: str) -> Optional[int]:
+    # the 30 second step the code belongs to, or None if it is wrong
+    # allows one step either way for a slow phone clock
     if not secret:
-        return False
+        return None
     code = code.replace(" ", "").strip()
     if len(code) != 6 or not code.isdigit():
-        return False
-    return pyotp.TOTP(secret).verify(code, valid_window=1)
+        return None
+    totp = pyotp.TOTP(secret)
+    now = datetime.now()
+    for offset in (-1, 0, 1):
+        when = now + timedelta(seconds=offset * totp.interval)
+        if hmac.compare_digest(totp.at(when), code):
+            return totp.timecode(when)
+    return None
+
+
+def totp_ok(secret: Optional[str], code: str) -> bool:
+    return totp_step(secret, code) is not None
 
 
 class CodedError(Exception):
@@ -115,7 +131,8 @@ def token_hours(user: User) -> int:
 
 def create_token(user: User, viewer_id: Optional[int] = None) -> str:
     # tokens use the real utc clock, not the house clock
-    payload = {"sub": str(user.id), "purpose": "access"}
+    # ver ties the token to the current password, a view-as token carries the member's own version
+    payload = {"sub": str(user.id), "purpose": "access", "ver": user.token_version}
     hours = token_hours(user)
     if viewer_id is not None:
         # the admin looking at the app as this user, nothing can be changed with it
@@ -126,16 +143,23 @@ def create_token(user: User, viewer_id: Optional[int] = None) -> str:
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 
-def create_login_ticket(user: User) -> str:
+def new_ticket_id() -> str:
+    return secrets.token_urlsafe(16)
+
+
+def create_login_ticket(user: User, jti: str) -> str:
     # proves the password was right, only good for sending the two-step code
+    # jti names the LoginTicket row that makes it single use
     expires = datetime.now(timezone.utc) + timedelta(minutes=TICKET_MINUTES)
-    return jwt.encode({"sub": str(user.id), "purpose": "totp", "exp": expires}, SECRET_KEY, algorithm=ALGORITHM)
+    payload = {"sub": str(user.id), "purpose": "totp", "jti": jti, "exp": expires}
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 
 def decode_token(token: str, purpose: str) -> Optional[dict]:
     # the payload, or None if it is bad, expired or for something else
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        # a token with no expiry or no user is never accepted
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp", "sub"]})
         int(payload["sub"])
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
         return None
@@ -160,6 +184,9 @@ def get_current_user(token: str = Depends(oauth2_scheme), session: Session = Dep
     user = session.get(User, int(payload["sub"]))
     # deactivated members lose access right away, even with a token
     if user is None or user.status == "inactive":
+        raise bad_token
+    # so does every older token once the password changes
+    if payload.get("ver") != user.token_version:
         raise bad_token
     # so does everyone in a deactivated house
     if user.house_id is not None:

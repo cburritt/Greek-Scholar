@@ -9,11 +9,12 @@ import clock
 from models import LoginAttempt
 
 # five wrong logins for the same email from the same ip inside 15 minutes locks that pair for 15 minutes
+# the same number for every email, known, unknown or the admin's, so the lockout doesn't show which emails exist
 LOGIN_WINDOW = timedelta(minutes=15)
 LOGIN_LOCK = timedelta(minutes=15)
-MEMBER_LOGIN_LIMIT = 5
-# admin accounts lock sooner
-ADMIN_LOGIN_LIMIT = 3
+LOGIN_LIMIT = 5
+# and 30 wrong logins from one ip across any emails locks that ip, so one ip can't try a password on every account
+IP_LOGIN_LIMIT = 30
 
 # 20 join code lookups per ip per 10 minutes, so codes can't be guessed
 JOIN_WINDOW = timedelta(minutes=10)
@@ -31,6 +32,10 @@ def client_ip(request: Request) -> str:
 
 def login_key(ip: str, email: str) -> str:
     return "login:" + ip + "|" + email.strip().lower()
+
+
+def login_ip_key(ip: str) -> str:
+    return "login-ip:" + ip
 
 
 def join_key(ip: str) -> str:
@@ -88,3 +93,13 @@ def allow_hit(session: Session, key: str, limit: int, window: timedelta) -> bool
     session.add(row)
     session.commit()
     return row.failed_count <= limit
+
+
+def over_limit(session: Session, key: str, limit: int, window: timedelta) -> bool:
+    # true when the window already has limit calls, without counting this one
+    row = session.exec(select(LoginAttempt).where(LoginAttempt.key == key)).first()
+    if row is None:
+        return False
+    if clock.house_now() - row.window_start > window:
+        return False
+    return row.failed_count >= limit

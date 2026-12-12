@@ -86,3 +86,35 @@ def test_roles(client, chair, term, admin, house):
     as_admin = acting(admin, house[0])
     assert client.post("/courses", json={"code": "X 1", "credits": 3}, headers=as_admin).status_code == 403
     assert client.get("/submissions/me", headers=as_admin).status_code == 403
+
+
+def test_tokens_must_expire(client):
+    import jwt
+
+    from auth import SECRET_KEY
+
+    uid, auth = register(client, "Alex", "alex@test.com")
+    # signed with the real key and otherwise valid, but no exp
+    forever = jwt.encode({"sub": str(uid), "purpose": "access", "ver": 0}, SECRET_KEY, algorithm="HS256")
+    assert client.get("/me", headers=headers(forever)).status_code == 401
+    assert client.get("/me", headers=auth).status_code == 200
+
+
+def test_api_docs_only_in_dev_mode(client, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from main import docs_settings
+
+    # the tests run with GS_DEV=1, so the real app serves them
+    assert client.get("/docs").status_code == 200
+    assert client.get("/openapi.json").status_code == 200
+
+    # without it, the same settings turn all three off
+    monkeypatch.delenv("GS_DEV", raising=False)
+    assert docs_settings() == {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    plain = TestClient(FastAPI(**docs_settings()))
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert plain.get(path).status_code == 404
+    monkeypatch.setenv("GS_DEV", "1")
+    assert docs_settings() == {}
