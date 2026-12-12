@@ -1,4 +1,6 @@
 import io
+import struct
+import zlib
 
 from conftest import (
     add_course,
@@ -177,3 +179,63 @@ def test_huge_upload_refused_before_reading(client, chair, term):
     res = submit(client, auth, week, {course: 90}, image=huge)
     assert res.status_code == 413
     assert upload_files() == []
+
+
+def chunked_upload(client, week, course, headers):
+    # a multipart body sent in chunks, so there is no content-length header
+    boundary = "gsboundary"
+    head = (
+        "--" + boundary + "\r\n"
+        'Content-Disposition: form-data; name="week_id"\r\n\r\n' + str(week) + "\r\n"
+        "--" + boundary + "\r\n"
+        'Content-Disposition: form-data; name="grades"\r\n\r\n[{"course_id": ' + str(course) + ', "percent": 90}]\r\n'
+        "--" + boundary + "\r\n"
+        'Content-Disposition: form-data; name="screenshot"; filename="big.png"\r\n'
+        "Content-Type: image/png\r\n\r\n"
+    ).encode()
+
+    def body():
+        yield head
+        for _ in range(7):
+            yield b"0" * (1024 * 1024)
+        yield ("\r\n--" + boundary + "--\r\n").encode()
+
+    all_headers = {"Content-Type": "multipart/form-data; boundary=" + boundary}
+    all_headers.update(headers)
+    return client.post("/submissions", content=body(), headers=all_headers)
+
+
+def test_chunked_upload_without_length_is_refused(client, chair, term):
+    _, auth, course, week = setup_member(client)
+    # with a token and without one
+    for headers in (auth, {}):
+        res = client.build_request("POST", "/submissions", content=iter([b"x"]), headers=headers)
+        assert "content-length" not in res.headers
+        res = chunked_upload(client, week, course, headers)
+        assert res.status_code == 413, res.text
+    assert upload_files() == []
+    # a normal upload still works
+    assert submit(client, auth, week, {course: 90}).status_code == 200
+
+
+def png_claiming(width, height):
+    # a tiny real png whose header says it is width x height, with almost no pixel data behind it
+    data = bytearray(make_image(size=(1, 1)))
+    # the IHDR chunk starts at byte 8: length, type, then width and height
+    data[16:24] = struct.pack(">II", width, height)
+    crc = zlib.crc32(bytes(data[12:29])) & 0xFFFFFFFF
+    data[29:33] = struct.pack(">I", crc)
+    return bytes(data)
+
+
+def test_huge_pixel_counts_are_refused_before_unpacking(client, chair, term):
+    _, auth, course, week = setup_member(client)
+    bomb = png_claiming(5000, 5000)
+    assert len(bomb) < 1000
+    res = submit(client, auth, week, {course: 90}, image=bomb)
+    assert res.status_code == 400
+    assert "too big" in res.json()["detail"]
+    assert upload_files() == []
+    # a normal big screenshot is fine
+    normal = make_image(size=(2560, 1440))
+    assert submit(client, auth, week, {course: 90}, image=normal).status_code == 200

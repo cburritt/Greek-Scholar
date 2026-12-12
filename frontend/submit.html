@@ -10,6 +10,7 @@
   <header id="header"></header>
 
   <main class="narrow">
+    <div class="banner success" id="welcome-banner" hidden></div>
     <div class="banner" id="missing-banner" hidden></div>
 
     <form class="card" id="grade-form">
@@ -64,6 +65,13 @@
         document.getElementById("grade-form").hidden = true;
         showMessage("grade-message", "Your chair hasn't set up a term yet.", "error");
         return;
+      }
+
+      // right after adding their classes, a new member sees when grades are due
+      if (new URLSearchParams(window.location.search).get("welcome") === "1") {
+        const banner = document.getElementById("welcome-banner");
+        banner.textContent = "You're all set. Grades are due " + dueText(term) + ".";
+        banner.hidden = false;
       }
 
       [weeks, courses, scale, history] = await Promise.all([getWeeks(), getCourses(false), getGradeScale(), getMyHistory()]);

@@ -126,19 +126,30 @@ function renderGpaSummary(boxId, weeks) {
   const latest = [...weeks].reverse().find((w) => w.submitted_at);
   const stat = el("div", { class: "stat gpa-summary" });
   stat.appendChild(el("div", { class: "label" }, "Current GPA"));
-  const num = el("div", { class: "num" }, latest ? formatGpa(latest.gpa) : "–");
+  let numText = "–";
+  let footText = "No grades submitted yet";
+  if (latest) {
+    numText = formatGpa(latest.gpa);
+    footText = "From week " + latest.number;
+  }
+  const num = el("div", { class: "num" }, numText);
   if (latest) {
     num.appendChild(changeCell(latest.gpa_change, 2, ""));
   }
   stat.appendChild(num);
-  stat.appendChild(el("div", { class: "foot" }, latest ? "From week " + latest.number : "No grades submitted yet"));
+  stat.appendChild(el("div", { class: "foot" }, footText));
   box.appendChild(stat);
 }
 
 // newest week first, one column per class
-// actions (chair only): { onMute(week, flag), onUnmute(flag), onCorrect(week), onScreenshot(week) }
+// actions (chair only): { onMute(week, flag), onUnmute(flag), onCorrect(week), onScreenshot(week), manage }
+// manage: false keeps the screenshot button but hides mute and correct, for the chair's own page
 function renderHistoryTable(weeks, showFlags, actions) {
   const codes = allClassCodes(weeks);
+  let manage = false;
+  if (actions && actions.manage !== false) {
+    manage = true;
+  }
 
   const head = document.getElementById("table-head");
   head.innerHTML = "";
@@ -148,7 +159,7 @@ function renderHistoryTable(weeks, showFlags, actions) {
   if (showFlags) {
     hr.appendChild(el("th", {}, "Flags"));
   }
-  if (actions) {
+  if (manage) {
     hr.appendChild(el("th", {}, ""));
   }
   head.appendChild(hr);
@@ -204,13 +215,13 @@ function renderHistoryTable(weeks, showFlags, actions) {
       w.flags.forEach((f) => {
         const wrap = el("span", { class: "flag-wrap" });
         wrap.appendChild(flagBadge(f));
-        if (actions) {
+        if (manage) {
           let btn;
           if (f.muted) {
-            btn = el("button", { type: "button", class: "link tiny" }, "unmute");
+            btn = el("button", { type: "button", class: "link tiny", "data-write": "" }, "unmute");
             btn.addEventListener("click", () => actions.onUnmute(f));
           } else {
-            btn = el("button", { type: "button", class: "link tiny" }, "mute");
+            btn = el("button", { type: "button", class: "link tiny", "data-write": "" }, "mute");
             btn.addEventListener("click", () => actions.onMute(w, f));
           }
           wrap.appendChild(btn);
@@ -220,11 +231,11 @@ function renderHistoryTable(weeks, showFlags, actions) {
       tr.appendChild(td);
     }
 
-    if (actions) {
+    if (manage) {
       const td = el("td");
       // only weeks the member actually submitted can be corrected
       if (w.classes.length > 0) {
-        const btn = el("button", { type: "button", class: "secondary small" }, "Correct");
+        const btn = el("button", { type: "button", class: "secondary small", "data-write": "" }, "Correct");
         btn.addEventListener("click", () => actions.onCorrect(w));
         td.appendChild(btn);
       }

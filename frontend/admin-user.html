@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>User</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="header"></header>
+
+  <main class="narrow">
+    <a href="admin-users.html" class="back-link" id="back-link">← Back to users</a>
+
+    <div class="card">
+      <div class="title-row">
+        <div>
+          <h2 id="user-name"></h2>
+          <p class="muted" id="user-role"></p>
+        </div>
+        <div class="row" id="user-actions">
+          <button type="button" class="secondary small" id="view-btn" hidden>View as</button>
+          <button type="button" class="secondary small" id="temp-btn" data-write>Set temporary password</button>
+        </div>
+      </div>
+      <dl class="detail-list">
+        <dt>House</dt><dd id="d-house"></dd>
+        <dt>Status</dt><dd id="d-status"></dd>
+        <dt>Created</dt><dd id="d-created"></dd>
+        <dt>Last login</dt><dd id="d-login"></dd>
+        <dt>Password</dt><dd id="d-password"></dd>
+      </dl>
+      <div class="message" id="top-message"></div>
+    </div>
+
+    <form class="card" id="edit-form">
+      <h3>Edit</h3>
+      <label>Name <input type="text" id="e-name" maxlength="100" required></label>
+      <label>Email <input type="email" id="e-email" maxlength="254" required></label>
+      <label>Pledge class <input type="text" id="e-pledge" maxlength="40"></label>
+      <label>Status
+        <select id="e-status">
+          <option value="active">Active</option>
+          <option value="inactive">Inactive</option>
+        </select>
+      </label>
+      <p class="muted">The house can't be changed. Their classes and grades belong to that house's terms.</p>
+      <button type="submit" data-write>Save</button>
+      <div class="message" id="edit-message"></div>
+    </form>
+
+    <div class="card" id="chair-card" hidden>
+      <h3>Chair</h3>
+      <p id="chair-text"></p>
+      <button type="button" class="secondary small" id="chair-btn" data-write>Make chair</button>
+      <div class="message" id="chair-message"></div>
+    </div>
+  </main>
+
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+  <script>
+    setAdminHouse(null);
+    const user = requireRole("admin");
+    let userId = new URLSearchParams(window.location.search).get("id");
+    if (!/^[0-9]+$/.test(userId || "")) {
+      userId = null;
+    }
+    let target = null;
+
+    async function load() {
+      target = await getAdminUser(userId);
+      document.title = target.name;
+      document.getElementById("user-name").textContent = target.name;
+      let role = "Member";
+      if (target.role === "admin") {
+        role = "Site admin";
+      } else if (target.is_chair) {
+        role = "Scholarship chair";
+      }
+      document.getElementById("user-role").textContent = role + " · " + target.email;
+
+      let houseText = "No house";
+      if (target.house_name) {
+        houseText = target.house_name;
+      }
+      const houseCell = document.getElementById("d-house");
+      houseCell.innerHTML = "";
+      if (target.house_id) {
+        houseCell.appendChild(el("a", { href: "admin-house.html?id=" + target.house_id }, houseText));
+      } else {
+        houseCell.textContent = houseText;
+      }
+      const status = document.getElementById("d-status");
+      status.innerHTML = "";
+      status.appendChild(userStatusBadge(target.status));
+      document.getElementById("d-created").textContent = formatWhen(target.created_at);
+      document.getElementById("d-login").textContent = formatWhen(target.last_login_at);
+      let passwordText = "Set by them";
+      if (target.must_change_password) {
+        passwordText = "Temporary, they'll pick a new one at their next login";
+      }
+      if (target.role === "admin") {
+        passwordText = "Change it with python create_admin.py --reset-password";
+      }
+      document.getElementById("d-password").textContent = passwordText;
+
+      document.getElementById("e-name").value = target.name;
+      document.getElementById("e-email").value = target.email;
+      document.getElementById("e-pledge").value = target.pledge_class;
+      const statusSelect = document.getElementById("e-status");
+      // a pending sign-up shows as pending until it is saved as active
+      [...statusSelect.querySelectorAll("option[data-pending]")].forEach((o) => o.remove());
+      if (target.status === "pending") {
+        const option = el("option", { value: "pending", "data-pending": "" }, "Pending (waiting for approval)");
+        statusSelect.insertBefore(option, statusSelect.firstChild);
+      }
+      statusSelect.value = target.status;
+      statusSelect.disabled = target.role === "admin";
+      document.getElementById("temp-btn").hidden = target.role === "admin";
+      document.getElementById("view-btn").hidden = target.role === "admin" || target.status === "inactive";
+
+      // the chair is changed with the same handoff the chair uses
+      const isMember = target.role === "member";
+      document.getElementById("chair-card").hidden = !isMember;
+      let chairText = "";
+      if (target.is_chair) {
+        chairText = target.name + " is the chair of " + target.house_name + ".";
+      } else if (target.status === "active") {
+        chairText = "Make " + target.name + " the chair of " + target.house_name + ". The current chair goes back to being a regular member.";
+      } else {
+        chairText = "Only active members can be the chair.";
+      }
+      document.getElementById("chair-text").textContent = chairText;
+      document.getElementById("chair-btn").hidden = target.is_chair || target.status !== "active";
+    }
+
+    document.getElementById("edit-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const changes = {
+        name: document.getElementById("e-name").value,
+        email: document.getElementById("e-email").value,
+        pledge_class: document.getElementById("e-pledge").value,
+      };
+      const status = document.getElementById("e-status").value;
+      if (target.role !== "admin" && status !== "pending") {
+        changes.status = status;
+      }
+      try {
+        await editAdminUser(userId, changes);
+        await load();
+        showMessage("edit-message", "Saved.", "success");
+      } catch (err) {
+        showMessage("edit-message", err.message, "error");
+      }
+    });
+
+    document.getElementById("view-btn").addEventListener("click", () => {
+      startViewAs(userId).catch((err) => showMessage("top-message", err.message, "error"));
+    });
+
+    document.getElementById("temp-btn").addEventListener("click", async () => {
+      if (!confirm("Give " + target.name + " a temporary password? Their current password stops working.")) {
+        return;
+      }
+      try {
+        const res = await setTempPassword(userId);
+        await load();
+        await tempPasswordDialog(
+          "Temporary password for " + target.name,
+          res.temp_password,
+          "Send this to them. They'll pick their own password when they log in."
+        );
+      } catch (err) {
+        showMessage("top-message", err.message, "error");
+      }
+    });
+
+    document.getElementById("chair-btn").addEventListener("click", async () => {
+      if (!confirm("Make " + target.name + " the chair of " + target.house_name + "?")) {
+        return;
+      }
+      try {
+        await setHouseChair(target.house_id, target.id);
+        await load();
+        showMessage("chair-message", target.name + " is now the chair.", "success");
+      } catch (err) {
+        showMessage("chair-message", err.message, "error");
+      }
+    });
+
+    if (user && userId === null) {
+      showMessage("top-message", "No user picked. Go back to the users list.", "error");
+    } else if (user) {
+      load().catch((err) => showMessage("top-message", err.message, "error"));
+    }
+  </script>
+</body>
+</html>

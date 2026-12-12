@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 
 from clock import house_today
-from conftest import add_course, count, during, register, submit, upload_files, weeks_oldest_first
+from conftest import acting, add_course, count, during, register, submit, upload_files, weeks_oldest_first
 from models import Submission
 
 
@@ -12,14 +12,14 @@ def test_no_term_yet(client, chair):
     assert client.post("/courses", json={"code": "CIS 501", "credits": 3}, headers=member).status_code == 400
 
 
-def test_weeks_and_statuses(client, chair, term):
+def test_weeks_and_statuses(client, chair, term, admin, house):
     _, member = register(client, "Alex", "alex@test.com")
     weeks = weeks_oldest_first(client, member)
     assert [w["number"] for w in weeks] == [1, 2, 3, 4]
     # the first three are past due, the current one is open
     assert [w["status"] for w in weeks] == ["missing", "missing", "missing", "open"]
-    # the chair gets weeks without a status
-    assert all(w["status"] is None for w in client.get("/weeks", headers=chair).json())
+    # the admin has no grades, so gets weeks without a status
+    assert all(w["status"] is None for w in client.get("/weeks", headers=acting(admin, house[0])).json())
 
 
 def test_new_member_is_not_blamed_for_old_weeks(client, chair, term):
@@ -196,7 +196,8 @@ def test_chair_table_filters_and_flags(client, chair, term, travel):
     assert [r["name"] for r in client.get(f"/members?week_id={w3}&flag=any", headers=chair).json()] == ["Low"]
     assert [r["name"] for r in client.get(f"/members?week_id={w3}&flag=class_below", headers=chair).json()] == ["Low"]
     assert [r["name"] for r in client.get(f"/members?week_id={w3}&pledge_class=Spring%202025", headers=chair).json()] == ["High"]
-    assert [r["name"] for r in client.get(f"/members?week_id={w3}&sort=gpa", headers=chair).json()] == ["Low", "High"]
+    # the chair is in the table too, with no grades yet they sort last
+    assert [r["name"] for r in client.get(f"/members?week_id={w3}&sort=gpa", headers=chair).json()] == ["Low", "High", "Chair"]
 
     # week 1: both missing, and the streak flag needs 2
     w1_rows = client.get(f"/members?week_id={weeks[0]['id']}&status=missing", headers=chair).json()

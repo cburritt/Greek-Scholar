@@ -10,6 +10,13 @@
   <header id="header"></header>
 
   <main class="narrow">
+    <div class="card welcome" id="welcome" hidden>
+      <h2>Add your classes for this term</h2>
+      <p>Each week you'll enter your current grade in each of these, so add every class you're taking. You can add or drop classes later if your schedule changes.</p>
+      <button type="button" id="welcome-done">Done</button>
+      <div class="message" id="welcome-message"></div>
+    </div>
+
     <div class="card">
       <h2>My classes <span class="muted" id="term-name"></span></h2>
       <div class="table-wrap">
@@ -46,6 +53,18 @@
   <script src="app.js"></script>
   <script>
     const user = requireRole("member");
+    // new members land here first, right after signing up or being approved
+    const welcome = new URLSearchParams(window.location.search).get("welcome") === "1";
+    document.getElementById("welcome").hidden = !welcome;
+    let activeCount = 0;
+
+    document.getElementById("welcome-done").addEventListener("click", () => {
+      if (activeCount === 0) {
+        showMessage("welcome-message", "Add at least one class first.", "error");
+        return;
+      }
+      window.location.href = "submit.html?welcome=1";
+    });
 
     async function load() {
       const term = await getCurrentTerm();
@@ -59,6 +78,7 @@
       const courses = await getCourses(true);
       const active = courses.filter((c) => !c.dropped_at);
       const dropped = courses.filter((c) => c.dropped_at);
+      activeCount = active.length;
 
       const tbody = document.getElementById("active-rows");
       tbody.innerHTML = "";
@@ -72,7 +92,7 @@
         tr.appendChild(name);
         tr.appendChild(el("td", {}, c.credits));
         const actions = el("td", { style: "text-align: right;" });
-        const btn = el("button", { class: "secondary small", type: "button" }, "Drop");
+        const btn = el("button", { class: "secondary small", type: "button", "data-write": "" }, "Drop");
         btn.addEventListener("click", () => drop(c));
         actions.appendChild(btn);
         tr.appendChild(actions);

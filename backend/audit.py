@@ -16,6 +16,7 @@ def log(
     actor_id: Optional[int],
     action: str,
     target_user_id: Optional[int],
+    house_id: Optional[int] = None,
     week_id: Optional[int] = None,
     course_id: Optional[int] = None,
     detail: str = "",
@@ -26,6 +27,7 @@ def log(
     # added to the session, saved with whatever change it belongs to
     session.add(
         AuditLog(
+            house_id=house_id,
             actor_id=actor_id,
             action=action,
             target_user_id=target_user_id,

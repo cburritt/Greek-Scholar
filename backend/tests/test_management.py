@@ -22,6 +22,10 @@ def setup_low_member(client):
     return user_id, auth, math, phys, weeks
 
 
+def by_name(rows):
+    return {r["name"]: r for r in rows}
+
+
 def log_actions(client, chair, user_id):
     return [r["action"] for r in client.get(f"/members/{user_id}/log", headers=chair).json()]
 
@@ -43,7 +47,7 @@ def test_mute_flag(client, chair, term):
     mute_id = res.json()["id"]
     assert client.post(url, json={"kind": "class_below", "course_id": phys, "reason": "again"}, headers=chair).status_code == 400
 
-    row = client.get(f"/members?week_id={current}", headers=chair).json()[0]
+    row = by_name(client.get(f"/members?week_id={current}", headers=chair).json())["Jordan Lee"]
     flags = {f["label"]: f for f in row["flags"]}
     assert flags["PHYS 213 below 70%"]["muted"] is True
     assert flags["PHYS 213 below 70%"]["mute_reason"] == "Sick for two weeks"
@@ -72,7 +76,7 @@ def test_missing_week_can_be_muted_but_stays_missing(client, chair, term):
     week1 = weeks_oldest_first(client, chair)[0]["id"]
     res = client.post(f"/members/{uid}/weeks/{week1}/mutes", json={"kind": "missing", "reason": "talked to him"}, headers=chair)
     assert res.status_code == 200
-    row = client.get(f"/members?week_id={week1}", headers=chair).json()[0]
+    row = by_name(client.get(f"/members?week_id={week1}", headers=chair).json())["Sam"]
     assert row["status"] == "missing"
     assert client.get(f"/members?week_id={week1}&status=missing", headers=chair).json() != []
     stats = client.get("/stats/weekly", headers=chair).json()
@@ -149,8 +153,8 @@ def test_edit_member(client, chair, term):
     # email can't be changed through this route
     client.patch(f"/members/{uid}", json={"email": "evil@test.com"}, headers=chair)
     assert client.get("/me", headers=member).json()["email"] == "alex@test.com"
-    # the chair account can't be managed
-    assert client.patch("/members/1", json={"name": "x"}, headers=chair).status_code == 404
+    # an id that isn't a member of this house is not found
+    assert client.patch("/members/99999", json={"name": "x"}, headers=chair).status_code == 404
 
     log = client.get(f"/members/{uid}/log", headers=chair).json()
     assert {(r["detail"], r["old_value"], r["new_value"]) for r in log} == {
@@ -174,12 +178,12 @@ def test_deactivate_and_reactivate(client, chair, term):
     # a wrong password doesn't reveal the account is deactivated
     assert client.post("/login", data={"username": "alex@test.com", "password": "wrong-pass"}).status_code == 401
 
-    # hidden from the chair views unless asked for
-    assert [r["name"] for r in client.get("/members", headers=chair).json()] == ["Sam"]
+    # hidden from the chair views unless asked for, the chair is listed like any member
+    assert [r["name"] for r in client.get("/members", headers=chair).json()] == ["Chair", "Sam"]
     assert client.get("/pledge-classes", headers=chair).json() == ["Spring 2025"]
     assert client.get("/stats/weekly", headers=chair).json()[0]["missing"] == 1
     rows = client.get("/members?include_inactive=true", headers=chair).json()
-    assert {r["name"]: r["active"] for r in rows} == {"Alex": False, "Sam": True}
+    assert {r["name"]: r["active"] for r in rows} == {"Alex": False, "Chair": True, "Sam": True}
     # their page still works for the chair
     assert client.get(f"/members/{uid}/history", headers=chair).json()["user"]["active"] is False
 
@@ -202,7 +206,8 @@ def test_permanent_delete(client, chair, term):
     bad = client.request("DELETE", f"/members/{uid}", json={"confirm_name": "jordan", "reason": "left"}, headers=chair)
     assert bad.status_code == 400
     assert user_exists(uid)
-    assert client.request("DELETE", "/members/1", json={"confirm_name": "Chair", "reason": "x"}, headers=chair).status_code == 404
+    # the chair can't delete themselves
+    assert client.request("DELETE", "/members/1", json={"confirm_name": "Chair", "reason": "x"}, headers=chair).status_code == 400
 
     res = client.request("DELETE", f"/members/{uid}", json={"confirm_name": "Jordan Lee", "reason": "Asked to be removed"}, headers=chair)
     assert res.status_code == 200, res.text
@@ -220,7 +225,7 @@ def test_permanent_delete(client, chair, term):
     # nobody else lost anything
     assert user_exists(keep_id)
     assert count(ClassGrade) == 1
-    assert [r["name"] for r in client.get("/members", headers=chair).json()] == ["Sam"]
+    assert [r["name"] for r in client.get("/members", headers=chair).json()] == ["Chair", "Sam"]
 
 
 def test_members_cannot_manage(client, chair, term):

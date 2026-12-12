@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from PIL import Image, UnidentifiedImageError
 from sqlmodel import Session
 
-from auth import get_current_user
+from auth import require_user
 from database import get_session
 from models import Screenshot, Submission, User
 
@@ -23,8 +23,11 @@ UPLOAD_DIR = Path(os.environ.get("GS_UPLOAD_DIR", Path(__file__).parent / "uploa
 MAX_BYTES = 5 * 1024 * 1024
 # big screenshots are shrunk to this many pixels on the longest side
 MAX_SIDE = 2500
-# pillow refuses anything far bigger than this, so a tiny file can't unpack into a giant image
-Image.MAX_IMAGE_PIXELS = 40_000_000
+# a small file can claim a giant size and unpack into hundreds of MB, so the size is checked before the pixels are read
+# 12 megapixels is far more than any real screenshot (a 4k screen is about 8.3)
+MAX_PIXELS = 12_000_000
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+TOO_MANY_PIXELS = "The screenshot is too big (12 megapixels max). Take a smaller screenshot or crop it."
 
 # pillow format -> content type and file extension
 ALLOWED = {
@@ -57,6 +60,9 @@ def clean_image(data: bytes) -> tuple[bytes, str, str]:
                 fmt = img.format
                 if fmt not in ALLOWED:
                     raise ImageError("The screenshot has to be a PNG, JPG or WebP image")
+                # only the header has been read so far, check the size before unpacking anything
+                if img.width * img.height > MAX_PIXELS:
+                    raise ImageError(TOO_MANY_PIXELS)
                 img.load()
                 if fmt == "JPEG":
                     picture = img.convert("RGB")
@@ -64,7 +70,9 @@ def clean_image(data: bytes) -> tuple[bytes, str, str]:
                     picture = img.convert("RGBA")
     except ImageError:
         raise
-    except (UnidentifiedImageError, Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, SyntaxError, ValueError):
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise ImageError(TOO_MANY_PIXELS) from None
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError):
         raise ImageError("That file isn't a readable image") from None
 
     picture.thumbnail((MAX_SIDE, MAX_SIDE))
@@ -98,15 +106,24 @@ def delete_file(name: str):
         pass
 
 
+def can_see_screenshot(session: Session, user: User, sub: Submission) -> bool:
+    if user.role == "admin" or sub.user_id == user.id:
+        return True
+    if not user.is_chair:
+        return False
+    owner = session.get(User, sub.user_id)
+    return owner is not None and owner.house_id == user.house_id
+
+
 @router.get("/screenshots/{screenshot_id}")
-def get_screenshot(screenshot_id: int, user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+def get_screenshot(screenshot_id: int, user: User = Depends(require_user), session: Session = Depends(get_session)):
     shot = session.get(Screenshot, screenshot_id)
     sub = None
     if shot is not None:
         sub = session.get(Submission, shot.submission_id)
 
-    # only the member who sent it and the chair, everyone else gets the same not found
-    if sub is None or (user.role != "chair" and sub.user_id != user.id):
+    # only the member who sent it, the chair of their house and the admin, everyone else gets the same not found
+    if sub is None or not can_see_screenshot(session, user, sub):
         raise HTTPException(status_code=404, detail="Screenshot not found")
 
     path = file_path(shot.file_name)

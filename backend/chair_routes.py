@@ -3,7 +3,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 
-from auth import require_chair
+from auth import Acting, require_chair
 from database import get_session
 from grading import load_scale
 from models import (
@@ -17,14 +17,16 @@ from models import (
     Term,
     TermIn,
     User,
-    UserOut,
     WeekStat,
+    user_out,
 )
 from tracking import (
     FLAG_KINDS,
     active_flags,
     current_term,
     generate_weeks,
+    house_members,
+    load_rules,
     started_weeks,
     user_history,
 )
@@ -32,28 +34,23 @@ from tracking import (
 router = APIRouter(tags=["chair"])
 
 
-def load_rules(session: Session) -> list[FlagRule]:
-    return list(session.exec(select(FlagRule)).all())
-
-
-def all_members(session: Session, pledge_class: Optional[str] = None, include_inactive: bool = False) -> list[User]:
-    query = select(User).where(User.role == "member")
-    if not include_inactive:
-        query = query.where(User.active.is_(True))
-    if pledge_class:
-        query = query.where(User.pledge_class == pledge_class)
-    return list(session.exec(query).all())
+def get_house_member(session: Session, ctx: Acting, user_id: int) -> User:
+    # a member of the acting house, anything else is not found so ids in other houses can't be probed
+    user = session.get(User, user_id)
+    if user is None or user.role != "member" or user.house_id != ctx.house_id or user.status == "pending":
+        raise HTTPException(status_code=404, detail="Member not found")
+    return user
 
 
 # terms
 
 @router.get("/terms", response_model=list[Term])
-def list_terms(chair: User = Depends(require_chair), session: Session = Depends(get_session)):
-    return session.exec(select(Term).order_by(Term.start_date.desc())).all()
+def list_terms(ctx: Acting = Depends(require_chair), session: Session = Depends(get_session)):
+    return session.exec(select(Term).where(Term.house_id == ctx.house_id).order_by(Term.start_date.desc())).all()
 
 
 @router.post("/terms", response_model=Term)
-def create_term(data: TermIn, chair: User = Depends(require_chair), session: Session = Depends(get_session)):
+def create_term(data: TermIn, ctx: Acting = Depends(require_chair), session: Session = Depends(get_session)):
     if data.end_date <= data.start_date:
         raise HTTPException(status_code=400, detail="End date must be after the start date")
     # a typo in the year would otherwise make thousands of weeks
@@ -62,7 +59,7 @@ def create_term(data: TermIn, chair: User = Depends(require_chair), session: Ses
     if not data.name.strip():
         raise HTTPException(status_code=400, detail="Term name can't be blank")
 
-    term = Term.model_validate(data)
+    term = Term.model_validate(data, update={"house_id": ctx.house_id})
     term.name = term.name.strip()
     session.add(term)
     # flush gets the id, the term and its weeks are saved together below
@@ -79,8 +76,8 @@ def create_term(data: TermIn, chair: User = Depends(require_chair), session: Ses
 # members table
 
 @router.get("/pledge-classes", response_model=list[str])
-def pledge_classes(chair: User = Depends(require_chair), session: Session = Depends(get_session)):
-    classes = {u.pledge_class for u in all_members(session) if u.pledge_class}
+def pledge_classes(ctx: Acting = Depends(require_chair), session: Session = Depends(get_session)):
+    classes = {u.pledge_class for u in house_members(session, ctx.house_id) if u.pledge_class}
     return sorted(classes)
 
 
@@ -92,10 +89,10 @@ def members(
     flag: Optional[str] = None,
     sort: Literal["name", "gpa", "change"] = "name",
     include_inactive: bool = False,
-    chair: User = Depends(require_chair),
+    ctx: Acting = Depends(require_chair),
     session: Session = Depends(get_session),
 ):
-    term = current_term(session)
+    term = current_term(session, ctx.house_id)
     if term is None:
         return []
     weeks = started_weeks(session, term)
@@ -111,32 +108,33 @@ def members(
         selected = match[0]
     weeks = [w for w in weeks if w.number <= selected.number]
 
-    scale = load_scale(session)
-    rules = load_rules(session)
+    scale = load_scale(session, ctx.house_id)
+    rules = load_rules(session, ctx.house_id)
 
     rows = []
-    for u in all_members(session, pledge_class, include_inactive):
+    for u in house_members(session, ctx.house_id, pledge_class, include_inactive):
         history = user_history(session, u, weeks, scale, rules)
         week = history[-1]
+        row = MemberRow(
+            user_id=u.id,
+            name=u.name,
+            email=u.email,
+            pledge_class=u.pledge_class,
+            active=u.status == "active",
+            is_chair=u.is_chair,
+            status=week.status,
+            submitted_at=week.submitted_at,
+            flags=week.flags,
+            screenshot_id=week.screenshot_id,
+        )
         # grades come from the newest submitted week up to the chosen one, status and flags stay from the chosen week
         latest = next((w for w in reversed(history) if w.submitted_at is not None), None)
-        rows.append(
-            MemberRow(
-                user_id=u.id,
-                name=u.name,
-                email=u.email,
-                pledge_class=u.pledge_class,
-                active=u.active,
-                status=week.status,
-                submitted_at=week.submitted_at,
-                gpa=latest.gpa if latest else None,
-                gpa_change=latest.gpa_change if latest else None,
-                gpa_week=latest.number if latest else None,
-                classes=latest.classes if latest else [],
-                flags=week.flags,
-                screenshot_id=week.screenshot_id,
-            )
-        )
+        if latest is not None:
+            row.gpa = latest.gpa
+            row.gpa_change = latest.gpa_change
+            row.gpa_week = latest.number
+            row.classes = latest.classes
+        rows.append(row)
 
     if status == "submitted":
         rows = [r for r in rows if r.status in ("on_time", "late")]
@@ -162,29 +160,27 @@ def members(
 
 
 @router.get("/members/{user_id}/history", response_model=HistoryOut)
-def member_history(user_id: int, chair: User = Depends(require_chair), session: Session = Depends(get_session)):
-    user = session.get(User, user_id)
-    if user is None or user.role != "member":
-        raise HTTPException(status_code=404, detail="Member not found")
+def member_history(user_id: int, ctx: Acting = Depends(require_chair), session: Session = Depends(get_session)):
+    user = get_house_member(session, ctx, user_id)
 
-    term = current_term(session)
+    term = current_term(session, ctx.house_id)
     if term is None:
-        return HistoryOut(user=UserOut.model_validate(user), courses=[], weeks=[])
+        return HistoryOut(user=user_out(user), courses=[], weeks=[])
 
     weeks = started_weeks(session, term)
     courses = session.exec(select(Course).where(Course.user_id == user.id, Course.term_id == term.id)).all()
-    history = user_history(session, user, weeks, load_scale(session), load_rules(session))
-    return HistoryOut(user=UserOut.model_validate(user), courses=courses, weeks=history)
+    history = user_history(session, user, weeks, load_scale(session, ctx.house_id), load_rules(session, ctx.house_id))
+    return HistoryOut(user=user_out(user), courses=courses, weeks=history)
 
 
 @router.get("/stats/weekly", response_model=list[WeekStat])
-def weekly_stats(chair: User = Depends(require_chair), session: Session = Depends(get_session)):
-    term = current_term(session)
+def weekly_stats(ctx: Acting = Depends(require_chair), session: Session = Depends(get_session)):
+    term = current_term(session, ctx.house_id)
     if term is None:
         return []
     weeks = started_weeks(session, term)
-    scale = load_scale(session)
-    histories = [user_history(session, u, weeks, scale) for u in all_members(session)]
+    scale = load_scale(session, ctx.house_id)
+    histories = [user_history(session, u, weeks, scale) for u in house_members(session, ctx.house_id)]
 
     stats = []
     # each member's latest recorded gpa so far, so the house average never goes blank on a week nobody sent
@@ -221,15 +217,15 @@ def weekly_stats(chair: User = Depends(require_chair), session: Session = Depend
 # settings
 
 @router.get("/settings/flags", response_model=list[FlagRule])
-def get_flags(chair: User = Depends(require_chair), session: Session = Depends(get_session)):
-    rules = {r.kind: r for r in load_rules(session)}
+def get_flags(ctx: Acting = Depends(require_chair), session: Session = Depends(get_session)):
+    rules = {r.kind: r for r in load_rules(session, ctx.house_id)}
     # keep a stable order for the settings page
     return [rules[k] for k in FLAG_KINDS if k in rules]
 
 
 @router.put("/settings/flags", response_model=list[FlagRule])
-def update_flags(data: list[FlagRuleIn], chair: User = Depends(require_chair), session: Session = Depends(get_session)):
-    rules = {r.kind: r for r in load_rules(session)}
+def update_flags(data: list[FlagRuleIn], ctx: Acting = Depends(require_chair), session: Session = Depends(get_session)):
+    rules = {r.kind: r for r in load_rules(session, ctx.house_id)}
     for item in data:
         rule = rules.get(item.kind)
         if rule is None:
@@ -244,11 +240,11 @@ def update_flags(data: list[FlagRuleIn], chair: User = Depends(require_chair), s
             rule.threshold = item.threshold
         session.add(rule)
     session.commit()
-    return get_flags(chair, session)
+    return get_flags(ctx, session)
 
 
 @router.put("/settings/grade-scale", response_model=list[GradeScale])
-def update_grade_scale(data: list[GradeScaleIn], chair: User = Depends(require_chair), session: Session = Depends(get_session)):
+def update_grade_scale(data: list[GradeScaleIn], ctx: Acting = Depends(require_chair), session: Session = Depends(get_session)):
     if not data:
         raise HTTPException(status_code=400, detail="The scale needs at least one row")
     letters = [row.letter.strip().upper() for row in data]
@@ -267,10 +263,10 @@ def update_grade_scale(data: list[GradeScaleIn], chair: User = Depends(require_c
         if lower.points > higher.points:
             raise HTTPException(status_code=400, detail=f"{lower.letter} is worth more points than {higher.letter} but has a lower minimum")
 
-    # replace the whole scale
-    for row in session.exec(select(GradeScale)).all():
+    # replace the whole scale for this house
+    for row in session.exec(select(GradeScale).where(GradeScale.house_id == ctx.house_id)).all():
         session.delete(row)
     for row, letter in zip(data, letters, strict=True):
-        session.add(GradeScale(letter=letter, min_percent=row.min_percent, points=row.points))
+        session.add(GradeScale(house_id=ctx.house_id, letter=letter, min_percent=row.min_percent, points=row.points))
     session.commit()
-    return load_scale(session)
+    return load_scale(session, ctx.house_id)

@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Roster</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="header"></header>
+
+  <main>
+    <div class="two-col">
+      <div class="card">
+        <h3>Join code</h3>
+        <p class="join-code" id="join-code"></p>
+        <p class="muted">Share this with your members. They enter it on the sign-up page. People on your roster get in right away, everyone else waits for you to approve them.</p>
+        <label class="check"><input type="checkbox" id="join-enabled" data-write> New members can join with this code</label>
+        <p><button type="button" class="secondary small" id="new-code" data-write>New code</button></p>
+        <div class="message" id="code-message"></div>
+      </div>
+
+      <div class="card">
+        <h3>Who's joined</h3>
+        <div class="stats roster-stats" id="roster-stats"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Add to the roster</h2>
+      <label>Paste your roster, one person per line.
+        <textarea id="roster-text" rows="8" placeholder="Alex Carter&#10;Jordan Lee, jordan@school.edu&#10;Sam Rivera, sam@school.edu, Fall 2025"></textarea>
+      </label>
+      <p class="muted">Each line can be a name, "name, email", or "name, email, pledge class". CSV text with a header row (name, email, pledge class in any order) works too.</p>
+      <button type="button" class="secondary" id="preview-btn" data-write>Preview</button>
+
+      <div id="preview" hidden>
+        <h3>What was read</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Name</th><th>Email</th><th>Pledge class</th><th>Problem</th></tr></thead>
+            <tbody id="preview-rows"></tbody>
+          </table>
+        </div>
+        <p class="muted" id="preview-note"></p>
+        <button type="button" id="add-btn" data-write></button>
+      </div>
+      <div class="message" id="add-message"></div>
+    </div>
+
+    <div class="card">
+      <h2>Roster</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Name</th><th>Email</th><th>Pledge class</th><th>Status</th><th></th></tr></thead>
+          <tbody id="roster-rows"></tbody>
+        </table>
+      </div>
+      <p class="muted">Removing someone from the roster never touches their account.</p>
+      <div class="message" id="roster-message"></div>
+    </div>
+  </main>
+
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+  <script>
+    const user = requireRole("chair");
+
+    const ENTRY_STATUS = {
+      joined: ["Joined", "status-on_time"],
+      pending: ["Pending", "status-late"],
+      inactive: ["Inactive", "status-not_member"],
+      not_started: ["Not started", "status-not_member"],
+    };
+
+    function renderHouse(house) {
+      document.getElementById("join-code").textContent = house.join_code;
+      document.getElementById("join-enabled").checked = house.join_enabled;
+    }
+
+    function renderRoster(roster) {
+      const stats = document.getElementById("roster-stats");
+      stats.innerHTML = "";
+      [["Joined", roster.joined], ["Pending", roster.pending], ["Not started", roster.not_started]].forEach(([label, value]) => {
+        const stat = el("div", { class: "stat" });
+        stat.appendChild(el("div", { class: "label" }, label));
+        stat.appendChild(el("div", { class: "num" }, value));
+        stats.appendChild(stat);
+      });
+
+      const tbody = document.getElementById("roster-rows");
+      tbody.innerHTML = "";
+      if (roster.entries.length === 0) {
+        const tr = el("tr", { class: "empty-row" });
+        tr.appendChild(el("td", { colspan: "5" }, "Nobody on the roster yet. Paste your list above."));
+        tbody.appendChild(tr);
+        return;
+      }
+      roster.entries.forEach((entry) => {
+        const tr = el("tr");
+        const name = el("td", { class: "nowrap" });
+        name.appendChild(el("strong", {}, entry.name));
+        if (entry.user_name && entry.user_name !== entry.name) {
+          name.appendChild(el("div", { class: "muted" }, "Signed up as " + entry.user_name));
+        }
+        tr.appendChild(name);
+        tr.appendChild(el("td", {}, entry.email || ""));
+        tr.appendChild(el("td", {}, entry.pledge_class));
+        const status = el("td");
+        let info = ENTRY_STATUS[entry.status];
+        if (!info) {
+          info = [entry.status, "status-not_member"];
+        }
+        status.appendChild(el("span", { class: "badge " + info[1] }, info[0]));
+        tr.appendChild(status);
+        const actions = el("td", { style: "text-align: right;" });
+        const remove = el("button", { type: "button", class: "secondary small", "data-write": "" }, "Remove");
+        remove.addEventListener("click", () => onRemove(entry));
+        actions.appendChild(remove);
+        tr.appendChild(actions);
+        tbody.appendChild(tr);
+      });
+    }
+
+    async function load() {
+      const [house, roster] = await Promise.all([getHouse(), getRoster()]);
+      renderHouse(house);
+      renderRoster(roster);
+    }
+
+    async function onRemove(entry) {
+      if (!confirm("Remove " + entry.name + " from the roster? Their account, if they have one, isn't touched.")) {
+        return;
+      }
+      try {
+        renderRoster(await removeRosterEntry(entry.id));
+        showMessage("roster-message", "Removed " + entry.name + ".", "success");
+      } catch (err) {
+        showMessage("roster-message", err.message, "error");
+      }
+    }
+
+    // the preview only reads the text, nothing is saved until "add"
+    document.getElementById("preview-btn").addEventListener("click", async () => {
+      const text = document.getElementById("roster-text").value;
+      if (!text.trim()) {
+        showMessage("add-message", "Paste some names first.", "error");
+        return;
+      }
+      let rows;
+      try {
+        rows = await previewRoster(text);
+      } catch (err) {
+        showMessage("add-message", err.message, "error");
+        return;
+      }
+      showMessage("add-message", "", "");
+      const tbody = document.getElementById("preview-rows");
+      tbody.innerHTML = "";
+      let good = 0;
+      rows.forEach((r) => {
+        const tr = el("tr");
+        if (r.problem) {
+          tr.classList.add("flagged");
+        } else {
+          good += 1;
+        }
+        let name = r.name;
+        if (!name) {
+          name = r.line;
+        }
+        tr.appendChild(el("td", {}, name));
+        tr.appendChild(el("td", {}, r.email));
+        tr.appendChild(el("td", {}, r.pledge_class));
+        const problem = el("td");
+        if (r.problem) {
+          problem.appendChild(el("span", { class: "badge flag" }, r.problem));
+        }
+        tr.appendChild(problem);
+        tbody.appendChild(tr);
+      });
+      let note = "";
+      if (good < rows.length) {
+        note = "Lines with a problem are skipped. Fix them in the box and preview again, or add the rest now.";
+      }
+      document.getElementById("preview-note").textContent = note;
+      const add = document.getElementById("add-btn");
+      let label = "Add " + good + " people";
+      if (good === 1) {
+        label = "Add 1 person";
+      }
+      add.textContent = label;
+      add.disabled = good === 0;
+      document.getElementById("preview").hidden = false;
+    });
+
+    document.getElementById("add-btn").addEventListener("click", async () => {
+      try {
+        const res = await addRoster(document.getElementById("roster-text").value);
+        renderRoster(res.roster);
+        document.getElementById("roster-text").value = "";
+        document.getElementById("preview").hidden = true;
+        let text = "Added " + res.added + " people.";
+        if (res.added === 1) {
+          text = "Added 1 person.";
+        }
+        showMessage("add-message", text, "success");
+      } catch (err) {
+        showMessage("add-message", err.message, "error");
+      }
+    });
+
+    document.getElementById("join-enabled").addEventListener("change", async (e) => {
+      try {
+        renderHouse(await setJoinEnabled(e.target.checked));
+        let text = "Joining is off. The code doesn't work right now.";
+        if (e.target.checked) {
+          text = "Joining is on.";
+        }
+        showMessage("code-message", text, "success");
+      } catch (err) {
+        showMessage("code-message", err.message, "error");
+      }
+    });
+
+    document.getElementById("new-code").addEventListener("click", async () => {
+      if (!confirm("Make a new join code? The old one stops working, so anyone who hasn't signed up yet needs the new one.")) {
+        return;
+      }
+      try {
+        renderHouse(await newJoinCode());
+        showMessage("code-message", "New code made.", "success");
+      } catch (err) {
+        showMessage("code-message", err.message, "error");
+      }
+    });
+
+    if (user) {
+      load().catch((err) => showMessage("roster-message", err.message, "error"));
+    }
+  </script>
+</body>
+</html>

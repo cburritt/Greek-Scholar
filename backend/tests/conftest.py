@@ -14,6 +14,8 @@ TEST_DIR = tempfile.mkdtemp(prefix="greek-scholar-tests-")
 os.environ["GS_DB_PATH"] = str(Path(TEST_DIR) / "test.db")
 os.environ["GS_UPLOAD_DIR"] = str(Path(TEST_DIR) / "uploads")
 os.environ["SECRET_KEY"] = "test-secret-key-that-is-long-enough-for-hs256"
+# dev mode turns on /docs, the test that needs it off unsets it
+os.environ["GS_DEV"] = "1"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -21,9 +23,10 @@ from sqlmodel import Session, SQLModel, select  # noqa: E402
 
 import clock  # noqa: E402
 from auth import hash_password  # noqa: E402
-from database import create_db, engine  # noqa: E402
+from database import create_db, create_house, engine  # noqa: E402
 from main import app  # noqa: E402
-from models import User  # noqa: E402
+from models import House, RosterEntry, User  # noqa: E402
+from roster import match_name  # noqa: E402
 
 PASSWORD = "password123"
 
@@ -53,12 +56,52 @@ def travel(monkeypatch):
     return go
 
 
-@pytest.fixture
-def chair(client):
+def make_house(name="Test House"):
+    # a house with its defaults and a join code, returns (id, join code)
     with Session(engine) as s:
-        s.add(User(name="Chair", email="chair@test.com", password_hash=hash_password(PASSWORD), role="chair"))
+        house = create_house(s, name, "Test U")
         s.commit()
+        return house.id, house.join_code
+
+
+def make_user(email, name="Someone", house_id=None, role="member", is_chair=False, status="active", **extra):
+    with Session(engine) as s:
+        user = User(
+            name=name,
+            email=email,
+            password_hash=hash_password(PASSWORD),
+            role=role,
+            house_id=house_id,
+            is_chair=is_chair,
+            status=status,
+            **extra,
+        )
+        s.add(user)
+        s.commit()
+        return user.id
+
+
+@pytest.fixture
+def house(client):
+    return make_house()
+
+
+@pytest.fixture
+def chair(client, house):
+    # the chair is a member of the house with chair permission, created now so old weeks don't count for them
+    make_user("chair@test.com", name="Chair", house_id=house[0], is_chair=True)
     return login(client, "chair@test.com")
+
+
+@pytest.fixture
+def admin(client):
+    make_user("admin@test.com", name="Admin", role="admin")
+    return login(client, "admin@test.com")
+
+
+def acting(auth, house_id):
+    # the admin working in one house
+    return {**auth, "X-House-Id": str(house_id)}
 
 
 @pytest.fixture
@@ -90,8 +133,36 @@ def login(client, email, password=PASSWORD):
     return headers(res.json()["access_token"])
 
 
-def register(client, name, email, pledge_class="Fall 2025", backdate=True):
-    res = client.post("/register", json={"name": name, "email": email, "password": PASSWORD, "pledge_class": pledge_class})
+def first_house():
+    # tests that only need someone to sign up get a house made for them
+    with Session(engine) as s:
+        house = s.exec(select(House).order_by(House.id)).first()
+        if house is not None:
+            return house.id, house.join_code
+    return make_house()
+
+
+def add_roster(house_id, name, email=None, pledge_class=""):
+    with Session(engine) as s:
+        entry = RosterEntry(house_id=house_id, name=name, match_name=match_name(name), email=email, pledge_class=pledge_class)
+        s.add(entry)
+        s.commit()
+        return entry.id
+
+
+def register(client, name, email, pledge_class="Fall 2025", backdate=True, code=None, on_roster=True):
+    # signs up with a join code, on_roster puts them on the roster first so they come out active
+    house_id, join_code = first_house()
+    if code is not None:
+        with Session(engine) as s:
+            house_id = s.exec(select(House).where(House.join_code == code)).first().id
+        join_code = code
+    if on_roster:
+        add_roster(house_id, name, email.lower())
+    res = client.post(
+        "/register",
+        json={"join_code": join_code, "name": name, "email": email, "password": PASSWORD, "pledge_class": pledge_class},
+    )
     assert res.status_code == 200, res.text
     body = res.json()
     if backdate:

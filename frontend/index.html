@@ -23,23 +23,44 @@
         <div class="message error" id="login-message"></div>
       </form>
 
-      <form class="card" id="register-form">
-        <h2>Create account</h2>
-        <label>Name <input type="text" id="reg-name" required></label>
-        <label>Email <input type="email" id="reg-email" required></label>
-        <label>Password <input type="password" id="reg-password" required minlength="8"></label>
-        <label>Pledge class
-          <select id="reg-pledge" required>
-            <option value="" selected>Choose your pledge class</option>
-          </select>
-        </label>
-        <label style="display: flex; gap: 10px; align-items: flex-start; font-weight: 400;">
-          <input type="checkbox" id="reg-consent" required style="margin-top: 3px;">
-          I agree to share my grades, and the Canvas screenshots I upload with them, with my house's scholarship chair.
-        </label>
-        <button type="submit">Create account</button>
-        <div class="message error" id="register-message"></div>
+      <form class="card" id="code-form" hidden>
+        <h2>Two-step login</h2>
+        <p class="muted">Open your authenticator app and type the 6-digit code for Greek Scholar.</p>
+        <label>6-digit code <input type="text" id="login-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+        <button type="submit">Log in</button>
+        <button type="button" class="link" id="code-back">Start over</button>
+        <div class="message error" id="code-message"></div>
       </form>
+
+      <div class="card">
+        <form id="code-lookup">
+          <h2>Join your house</h2>
+          <p class="muted">Your scholarship chair has a join code for your house.</p>
+          <label>Join code <input type="text" id="join-code" placeholder="7Q2F-K9MX" autocomplete="off" autocapitalize="characters" maxlength="12" required></label>
+          <button type="submit">Continue</button>
+          <div class="message error" id="lookup-message"></div>
+        </form>
+
+        <form id="register-form" hidden>
+          <h2 id="joining"></h2>
+          <p class="muted" id="joining-school"></p>
+          <label>Name <input type="text" id="reg-name" autocomplete="name" required></label>
+          <label>Email <input type="email" id="reg-email" autocomplete="email" required></label>
+          <label>Password <input type="password" id="reg-password" autocomplete="new-password" required minlength="8"></label>
+          <label>Pledge class
+            <select id="reg-pledge" required>
+              <option value="" selected>Choose your pledge class</option>
+            </select>
+          </label>
+          <label class="consent">
+            <input type="checkbox" id="reg-consent" required>
+            I agree to share my grades, and the Canvas screenshots I upload with them, with my house's scholarship chair.
+          </label>
+          <button type="submit">Create account</button>
+          <button type="button" class="link" id="other-code">Use a different code</button>
+          <div class="message error" id="register-message"></div>
+        </form>
+      </div>
     </div>
   </main>
 
@@ -57,30 +78,95 @@
       pledgeSelect.appendChild(el("option", { value: name }, name));
     });
 
+    // the ticket from a right password, while the two-step code is still needed
+    let loginTicket = null;
+
+    function showCodeStep(show) {
+      document.getElementById("login-form").hidden = show;
+      document.getElementById("code-form").hidden = !show;
+      if (show) {
+        document.getElementById("login-code").value = "";
+        document.getElementById("login-code").focus();
+      }
+    }
+
     document.getElementById("login-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
-        const user = await login(
+        const result = await login(
           document.getElementById("login-email").value,
           document.getElementById("login-password").value
         );
-        window.location.href = homeFor(user);
+        if (result.ticket) {
+          loginTicket = result.ticket;
+          document.getElementById("login-password").value = "";
+          showCodeStep(true);
+          return;
+        }
+        window.location.href = homeFor(result.user);
       } catch (err) {
         showMessage("login-message", err.message, "error");
       }
     });
 
+    document.getElementById("code-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const user = await loginCode(loginTicket, document.getElementById("login-code").value.replace(/\s/g, ""));
+        window.location.href = homeFor(user);
+      } catch (err) {
+        showMessage("code-message", err.message, "error");
+      }
+    });
+
+    document.getElementById("code-back").addEventListener("click", () => {
+      loginTicket = null;
+      showMessage("code-message", "", "");
+      showCodeStep(false);
+    });
+
+    // the join code that was checked, sent again with the sign-up
+    let joinCode = null;
+
+    document.getElementById("code-lookup").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const code = document.getElementById("join-code").value;
+      try {
+        const house = await lookupJoinCode(code);
+        joinCode = code;
+        document.getElementById("joining").textContent = "Joining " + house.house_name;
+        document.getElementById("joining-school").textContent = house.school;
+        document.getElementById("code-lookup").hidden = true;
+        document.getElementById("register-form").hidden = false;
+        document.getElementById("reg-name").focus();
+      } catch (err) {
+        showMessage("lookup-message", err.message, "error");
+      }
+    });
+
+    document.getElementById("other-code").addEventListener("click", () => {
+      joinCode = null;
+      document.getElementById("register-form").hidden = true;
+      document.getElementById("code-lookup").hidden = false;
+      showMessage("register-message", "", "");
+    });
+
     document.getElementById("register-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
-        await register(
+        const user = await register(
+          joinCode,
           document.getElementById("reg-name").value,
           document.getElementById("reg-email").value,
           document.getElementById("reg-password").value,
           document.getElementById("reg-pledge").value
         );
-        // new members set up their classes first
-        window.location.href = "classes.html";
+        // people on the roster set up their classes first, everyone else waits for the chair
+        if (user.status === "pending") {
+          window.location.href = "waiting.html";
+        } else {
+          window.location.href = "classes.html?welcome=1";
+        }
       } catch (err) {
         showMessage("register-message", err.message, "error");
       }

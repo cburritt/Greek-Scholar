@@ -17,7 +17,7 @@
         <thead><tr><th>On</th><th>Flag</th><th>Threshold</th></tr></thead>
         <tbody id="flag-rows"></tbody>
       </table>
-      <p><button type="button" id="save-flags">Save flag rules</button></p>
+      <p><button type="button" id="save-flags" data-write>Save flag rules</button></p>
       <div class="message" id="flag-message"></div>
     </div>
 
@@ -29,8 +29,8 @@
         <tbody id="scale-rows"></tbody>
       </table>
       <p class="row">
-        <button type="button" class="secondary" id="add-scale-row">Add row</button>
-        <button type="button" id="save-scale">Save grade scale</button>
+        <button type="button" class="secondary" id="add-scale-row" data-write>Add row</button>
+        <button type="button" id="save-scale" data-write>Save grade scale</button>
       </p>
       <div class="message" id="scale-message"></div>
     </div>
@@ -152,7 +152,7 @@
         tr.appendChild(td);
       });
       const td = el("td");
-      const remove = el("button", { type: "button", class: "secondary small" }, "Remove");
+      const remove = el("button", { type: "button", class: "secondary small", "data-write": "" }, "Remove");
       remove.addEventListener("click", () => tr.remove());
       td.appendChild(remove);
       tr.appendChild(td);

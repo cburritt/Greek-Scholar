@@ -6,3 +6,5 @@ pyjwt
 python-multipart
 pillow
 tzdata
+pyotp
+qrcode
